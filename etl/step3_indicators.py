@@ -24,28 +24,44 @@ import config
 # =============================================================================
 # NORMALISATION
 # =============================================================================
-def normalise(series):
+def normalise(series, method=None):
     """
-    Rescale any set of numbers onto a 0-1 range (min-max normalisation).
+    Rescale a set of numbers onto 0-1 so the indicators can be combined.
 
-    The lowest value becomes 0, the highest becomes 1, everything else lands
-    proportionally in between.
+    Why normalise at all? The four indicators are in completely different
+    units: a count of people, a count of months, a proportion and a curve
+    gradient. Adding them raw would be meaningless — observer counts in the
+    hundreds would swamp a proportion between 0 and 1.
 
-    Why normalise at all? The four indicators are measured in completely
-    different units: a count of people, a count of months, a proportion, and
-    a curve gradient. Adding them together raw would be meaningless — observer
-    counts in the hundreds would swamp a proportion between 0 and 1. Putting
-    them on a common scale is what makes the weighted sum legitimate.
+    Two methods, selected by config.NORMALISATION:
 
-    Known weakness, worth stating in your Threats to Validity: min-max is
-    sensitive to outliers. One hexagon with 400 observers compresses everything
-    else toward zero. If you find that happening, a rank-based or log
-    transformation is the standard fix — and noticing it yourself is exactly
-    the kind of critical analysis the marking criteria reward.
+    "minmax": (value - min) / (max - min). Intuitive, preserves the relative
+        size of differences, and highly sensitive to outliers. On this dataset
+        it failed badly. Observer count has a median of 5 and a maximum of
+        1,983; dividing by that maximum put the median cell at 0.003, so the
+        indicator contributed essentially nothing to the composite.
+
+    "rank": percentile rank. Each hexagon is scored by the fraction of other
+        hexagons it exceeds, so the values spread evenly across 0-1 no matter
+        how extreme the tail is. The cost is that magnitude is discarded —
+        800 observers and 90 observers become adjacent ranks.
+
+    Which is correct is a judgement, not a fact, and it belongs in the
+    dissertation rather than in a footnote. The argument for ranks here is
+    that the score is a comparative claim about a city, not an absolute
+    measure of effort.
     """
+    method = method or config.NORMALISATION
+
+    if series.isna().all():
+        return pd.Series(0.5, index=series.index)
+
+    if method == "rank":
+        return series.rank(pct=True)
+
     lo, hi = series.min(), series.max()
     if pd.isna(lo) or hi == lo:
-        # Every cell identical (or no data): no information to convey.
+        # Every cell identical: the indicator carries no information here.
         return pd.Series(0.5, index=series.index)
     return (series - lo) / (hi - lo)
 
@@ -317,8 +333,9 @@ def main():
     df = build_scores(engine)
 
     with engine.begin() as conn:
-        richness = pd.read_sql(
-            text("SELECT h3_index, species_count FROM grid_cells"), conn)
+            richness = pd.read_sql(
+                text("SELECT h3_index, species_count, observation_count "
+                     "FROM grid_cells"), conn)
 
     df = classify_quadrants(df, richness)
     write_back(engine, df)

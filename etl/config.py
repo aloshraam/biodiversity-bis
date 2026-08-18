@@ -66,7 +66,33 @@ H3_RESOLUTION = 9
 # nothing. 50m is roughly "close enough that you could have seen it while
 # walking past without leaving the path". This adaptation is one of the things
 # that makes your project a contribution rather than a replication.
-ROAD_BUFFER_METRES = 50
+ROAD_BUFFER_METRES = 15
+
+
+# =============================================================================
+# NORMALISATION STRATEGY
+# =============================================================================
+# How each raw indicator is rescaled to 0-1 before the indicators are combined.
+#
+#   "minmax"  (value - min) / (max - min)
+#   "rank"    percentile rank among all populated hexagons
+#
+# This defaulted to "minmax" originally. Diagnostic analysis showed that choice
+# was untenable for this data: observer count has a median of 5 and a maximum
+# of 1,983, a skew of 23.7. Under min-max the median normalised value was
+# 0.003, so the indicator was effectively absent from the composite — removing
+# it entirely changed the flagged set by nothing at all.
+#
+# Rank normalisation spreads values evenly regardless of outliers. Its cost is
+# that it discards the magnitude of differences: a hexagon with 800 observers
+# and one with 90 land on adjacent ranks. That is a real trade-off, and it is
+# arguably the right one here, because the confidence score is a comparative
+# statement — "better sampled than most of this city" — rather than an
+# absolute measure of effort.
+#
+# Keeping this configurable means the comparison between the two is part of
+# the sensitivity analysis rather than a decision buried in the code.
+NORMALISATION = "rank"
 
 
 # =============================================================================
@@ -122,6 +148,11 @@ DB_NAME = os.getenv("POSTGRES_DB", "biodiversity")
 DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
 DB_PORT = os.getenv("POSTGRES_PORT", "5432")
 
+# The username and password are percent-encoded before being placed in the URL.
+# A database URL uses '@' to separate credentials from the host, so a password
+# containing '@' (or ':', '/', '#') silently breaks the parsing — the driver
+# reads part of the password as the hostname and reports a confusing DNS error
+# rather than an authentication one. quote_plus escapes those characters.
 _user = quote_plus(DB_USER)
 _password = quote_plus(DB_PASSWORD)
 

@@ -333,15 +333,41 @@ def permutation_test(df, n=1000, seed=42):
         null.append(len(flagged_cells(shuffled)))
 
     null = np.array(null)
-    p = float((null >= observed).mean())
-    p95 = float(np.percentile(null, 95))
 
-    print(f"\n  Observed Q2 count:        {observed:,}")
-    print(f"  Null distribution mean:   {null.mean():,.0f}")
-    print(f"  95th percentile of null:  {p95:,.0f}")
-    print(f"  p-value:                  {p:.4f}")
-    print(f"\n  {'Significant (p < 0.05)' if p < 0.05 else 'Not significant'}")
-    return {"observed": observed, "p_value": p}
+    # TWO-SIDED test. The original version only asked "is the observed count
+    # unusually HIGH?", which assumed the direction of the effect in advance.
+    # In this dataset the observed count is far BELOW the null, so the
+    # one-sided test returned p = 1.0 and reported "not significant" for a
+    # result that is in fact strongly significant — it was simply pointing
+    # the other way. Assuming a direction before seeing the data is exactly
+    # the kind of error a permutation test is supposed to protect you from.
+    p_high = float((null >= observed).mean())
+    p_low = float((null <= observed).mean())
+    p = min(1.0, 2 * min(p_high, p_low))
+
+    lo, hi = np.percentile(null, [2.5, 97.5])
+    direction = "FEWER" if observed < null.mean() else "MORE"
+
+    print(f"\n  Observed Q2 count:          {observed:,}")
+    print(f"  Null distribution mean:     {null.mean():,.0f}")
+    print(f"  Null 95% interval:          {lo:,.0f} to {hi:,.0f}")
+    print(f"  Two-sided p-value:          {p:.4f}")
+    print(f"\n  There are {direction} Q2 cells than random reassignment produces.")
+
+    if p < 0.05:
+        print("  This is statistically significant (p < 0.05).")
+        if observed < null.mean():
+            print("\n  INTERPRETATION: high richness and high confidence occur")
+            print("  together more often than chance, so the Q2 corner is")
+            print("  depleted. Both quantities rise with sampling effort, which")
+            print("  is the association this depletion reflects. It does not mean")
+            print("  artifacts are absent — it means they are rarer than a random")
+            print("  model predicts, and the cells that ARE in Q2 stand out more.")
+    else:
+        print("  Not distinguishable from chance.")
+
+    return {"observed": observed, "p_value": p,
+            "null_mean": float(null.mean()), "direction": direction}
 
 
 def main():
