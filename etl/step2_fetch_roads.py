@@ -32,65 +32,122 @@ from sqlalchemy import text
 import config
 
 
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+# Several public Overpass endpoints. The main instance at overpass-api.de is
+# frequently saturated; the mirrors are independently operated and often
+# respond when it will not. We try them in order.
+OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.osm.ch/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+]
 
 # The kinds of way we count as "roads" for the proximity indicator.
-HIGHWAY_TYPES = (
-    "motorway|trunk|primary|secondary|tertiary|unclassified|residential|"
-    "service|living_street|pedestrian|footway|path|cycleway|track|steps"
-)
+#
+# Footpaths, cycleways and tracks are included on purpose. A birdwatcher on a
+# park trail is displaying exactly the access-driven behaviour the indicator is
+# meant to detect; a trail is a road for our purposes even though it isn't one
+# for a car. Excluded, by contrast: 'construction', 'proposed', 'raceway' and
+# similar, which either don't exist yet or aren't walked by recorders.
+WANTED_HIGHWAYS = {
+    "motorway", "motorway_link", "trunk", "trunk_link",
+    "primary", "primary_link", "secondary", "secondary_link",
+    "tertiary", "tertiary_link", "unclassified", "residential",
+    "service", "living_street", "pedestrian", "footway",
+    "path", "cycleway", "track", "steps", "bridleway", "corridor",
+}
 
 
 def build_query():
     """
     Write the Overpass query.
 
-    Overpass has its own small query language. Read it as:
-      - return JSON, time out after 180 seconds
-      - look only inside this bounding box (south, west, north, east)
-      - find every 'way' whose 'highway' tag matches our list
-      - give me the geometry, not just the IDs
+    Read it as:
+      - return JSON, allow up to 300 seconds, restrict everything to this
+        bounding box (south, west, north, east)
+      - find every 'way' carrying a 'highway' tag of any kind
+      - return the geometry, not just the IDs
+
+    Note there is no regex here, deliberately. An earlier version filtered
+    server-side with ["highway"~"^(motorway|trunk|...)$"], which forced
+    Overpass to evaluate a regular expression against every way in the box.
+    That consistently produced HTTP 504 timeouts on the public mirrors. Asking
+    for all highways is a far cheaper query for the server to plan, and the
+    filtering costs nothing once the data is local — see WANTED_HIGHWAYS below.
     """
-    return f"""
-    [out:json][timeout:180];
-    way["highway"~"^({HIGHWAY_TYPES})$"]
-       ({config.MIN_LAT},{config.MIN_LON},{config.MAX_LAT},{config.MAX_LON});
-    out geom;
-    """
+    return (
+        f"[out:json][timeout:300]"
+        f"[bbox:{config.MIN_LAT},{config.MIN_LON},{config.MAX_LAT},{config.MAX_LON}];\n"
+        f"way[highway];\n"
+        f"out geom;"
+    )
 
 
-def fetch(retries=3):
+def fetch():
     """
-    Call the Overpass API, retrying if the server is busy.
+    Call Overpass, trying each mirror in turn and reporting exactly what failed.
 
-    Overpass is a free, shared, community-run service. It is not unusual to be
-    rate-limited at busy times, which is why this retries rather than failing
-    on the first refusal. Be polite to it: don't run this in a loop.
+    Overpass is free, shared and community-run, so refusals are routine. The
+    earlier version of this function reported every failure identically as
+    "server busy", which hid the real cause. It now prints the HTTP status and
+    the start of the response body, because a 400 (bad query) and a 429 (rate
+    limited) need completely different responses from you.
     """
     query = build_query()
 
-    for attempt in range(1, retries + 1):
-        print(f"Requesting road data from Overpass (attempt {attempt}) ...")
+    for url in OVERPASS_ENDPOINTS:
+        host = url.split("/")[2]
+        print(f"Trying {host} ...")
         try:
-            resp = requests.post(OVERPASS_URL, data={"data": query}, timeout=300)
+            resp = requests.post(
+                url,
+                data={"data": query},
+                timeout=300,
+                headers={"User-Agent": "BioSignal-MSc-Project/1.0"},
+            )
         except requests.RequestException as exc:
-            print(f"  network error: {exc}")
-            resp = None
+            print(f"  network error: {type(exc).__name__}: {exc}")
+            continue
 
-        if resp is not None and resp.status_code == 200:
-            data = resp.json()
-            print(f"  received {len(data.get('elements', [])):,} ways")
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+            except ValueError:
+                print("  got HTTP 200 but the body was not JSON:")
+                print(f"  {resp.text[:300].strip()}")
+                continue
+            n = len(data.get("elements", []))
+            # An empty result is a failure, not a success. Dublin has tens of
+            # thousands of ways; zero means this mirror has a stale or partial
+            # database. Accepting it would write an empty road file and make
+            # every road-proximity score silently zero.
+            if n == 0:
+                print("  returned 0 ways — treating as failure "
+                      "(this mirror's data looks incomplete)")
+                continue
+            print(f"  success — received {n:,} ways")
             return data
 
-        wait = attempt * 20
-        print(f"  server busy or unreachable, waiting {wait}s ...")
-        time.sleep(wait)
+        # Anything else: say what actually happened.
+        reason = {
+            400: "bad query syntax",
+            429: "rate limited (too many requests)",
+            504: "query timed out on the server",
+        }.get(resp.status_code, "unexpected response")
+        print(f"  HTTP {resp.status_code} — {reason}")
+        print(f"  {resp.text[:300].strip()}")
+        time.sleep(5)
 
     sys.exit(
-        "\nCould not reach Overpass after several attempts.\n"
-        "Options: wait a few minutes and re-run, or download manually from\n"
-        "https://overpass-turbo.eu using the query printed above, export as\n"
-        f"GeoJSON, and save it to {config.ROADS_GEOJSON}\n"
+        "\nAll Overpass endpoints failed.\n\n"
+        "Manual fallback — this works reliably and takes about a minute:\n"
+        "  1. Open https://overpass-turbo.eu\n"
+        "  2. Paste the query printed below into the left-hand panel\n"
+        "  3. Click Run, wait for the map to fill with lines\n"
+        "  4. Click Export -> download as GeoJSON\n"
+        f"  5. Save it as {config.ROADS_GEOJSON}\n"
+        "  6. Re-run this script — it will detect the file and skip the download\n\n"
+        "QUERY:\n" + query + "\n"
     )
 
 
@@ -104,8 +161,13 @@ def to_geojson(data):
     in Appendix B — means your results stay reproducible.
     """
     features = []
+    skipped = 0
     for el in data.get("elements", []):
         if el.get("type") != "way" or "geometry" not in el:
+            continue
+        # Local filtering, replacing the server-side regex that caused timeouts.
+        if el.get("tags", {}).get("highway") not in WANTED_HIGHWAYS:
+            skipped += 1
             continue
         coords = [[p["lon"], p["lat"]] for p in el["geometry"]]
         if len(coords) < 2:
@@ -119,6 +181,13 @@ def to_geojson(data):
                 "name": el.get("tags", {}).get("name"),
             },
         })
+
+    if skipped:
+        print(f"  filtered out {skipped:,} ways of unwanted highway types")
+
+    if not features:
+        sys.exit("\nNo usable road segments after filtering — aborting rather "
+                 "than writing an empty road file.\n")
 
     fc = {"type": "FeatureCollection", "features": features}
     config.DATA_DIR.mkdir(exist_ok=True)
@@ -165,10 +234,93 @@ def load_to_db(fc):
         ).scalar()
         print(f"  {count:,} road segments in the database")
 
+        # ---------------------------------------------------------------
+        # Spatial index on the GEOGRAPHY cast.
+        #
+        # This one line is the difference between step 3 finishing in a
+        # couple of minutes and appearing to hang.
+        #
+        # The proximity query uses ST_DWithin(geom::geography, ...) because
+        # distances must be in metres, and our coordinates are in degrees
+        # (a degree of longitude is a different distance in Dublin than at
+        # the equator). But the existing GIST index is built on the
+        # *geometry* column, and PostGIS cannot use a geometry index to
+        # answer a geography query. Without this second index the planner
+        # falls back to comparing all 372,000 observations against every
+        # road segment.
+        # ---------------------------------------------------------------
+        print("  building geography index for the proximity query ...")
+        conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS idx_habitats_geog
+            ON habitats USING GIST ((geom::geography))
+            WHERE feature_type = 'road'
+        """))
+        conn.execute(text("ANALYZE habitats"))
+        print("  index ready")
+
+
+def load_existing_geojson():
+    """
+    Use a previously downloaded road file if one is present.
+
+    This exists so the pipeline is not hostage to a free public API. If
+    Overpass is unreachable you can export the same data by hand from
+    overpass-turbo.eu, drop it in data/, and everything downstream works
+    identically. It also means re-running the pipeline doesn't hit the API
+    again unnecessarily.
+    """
+    if not config.ROADS_GEOJSON.exists():
+        return None
+
+    fc = json.loads(config.ROADS_GEOJSON.read_text())
+
+    # Guard against a previous failed run having left an empty file behind.
+    if not fc.get("features"):
+        print(f"{config.ROADS_GEOJSON.name} exists but is empty — ignoring it "
+              f"and downloading fresh.")
+        config.ROADS_GEOJSON.unlink()
+        return None
+
+    print(f"Found existing {config.ROADS_GEOJSON.name} — using it "
+          f"instead of calling Overpass.")
+    print("  (delete that file if you want a fresh download)")
+
+    # overpass-turbo exports both the ways and their individual nodes; the
+    # nodes are Points and useless to us, so keep only the lines.
+    lines = [
+        f for f in fc.get("features", [])
+        if f.get("geometry", {}).get("type") in ("LineString", "MultiLineString")
+    ]
+
+    # Normalise MultiLineString into separate LineStrings so the loader can
+    # treat every feature the same way.
+    flat = []
+    for f in lines:
+        geom = f["geometry"]
+        props = f.get("properties", {})
+        base = {
+            "osm_id": props.get("osm_id") or props.get("@id") or props.get("id"),
+            "highway": props.get("highway"),
+            "name": props.get("name"),
+        }
+        if geom["type"] == "LineString":
+            flat.append({"geometry": geom, "properties": base})
+        else:
+            for part in geom["coordinates"]:
+                flat.append({
+                    "geometry": {"type": "LineString", "coordinates": part},
+                    "properties": base,
+                })
+
+    print(f"  {len(flat):,} road segments read from file")
+    return {"type": "FeatureCollection", "features": flat}
+
 
 def main():
-    data = fetch()
-    fc = to_geojson(data)
+    fc = load_existing_geojson()
+    if fc is None:
+        data = fetch()
+        fc = to_geojson(data)
     load_to_db(fc)
     print("\nDone. Next: python etl/step3_indicators.py")
 
