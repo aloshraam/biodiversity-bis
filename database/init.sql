@@ -134,7 +134,7 @@ CREATE TABLE observations (
     h3_index              TEXT                     REFERENCES grid_cells(h3_index) ON DELETE SET NULL,
 
     observer_id           TEXT,             -- GBIF "recordedBy" — treated as opaque identifier
-    observed_at           TIMESTAMPTZ,
+    observed_at           TIMESTAMP,
     observed_on           DATE GENERATED ALWAYS AS (observed_at::date) STORED,
 
     geom                  GEOMETRY(Point, 4326)    NOT NULL,

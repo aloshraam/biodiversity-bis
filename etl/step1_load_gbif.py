@@ -123,7 +123,10 @@ def clean(df):
     drop(df["speciesKey"].notna(), "not identified to species level")
 
     # --- has a usable date ----------------------------------------------
-    df["event_date"] = pd.to_datetime(df["eventDate"], errors="coerce", utc=True)
+    df["event_date"] = (
+        pd.to_datetime(df["eventDate"], errors="coerce", utc=True)
+          .dt.tz_localize(None)
+    )
     drop(df["event_date"].notna(), "missing or unparseable date")
 
     # --- presence records only ------------------------------------------
