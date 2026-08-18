@@ -14,6 +14,8 @@ your study area?" can be pointed at this file rather than at scattered numbers.
 
 import os
 from pathlib import Path
+from urllib.parse import quote_plus
+
 from dotenv import load_dotenv
 
 # Load the .env file sitting in the project root (one level above this folder).
@@ -120,7 +122,10 @@ DB_NAME = os.getenv("POSTGRES_DB", "biodiversity")
 DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
 DB_PORT = os.getenv("POSTGRES_PORT", "5432")
 
-DB_URL = f"postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+_user = quote_plus(DB_USER)
+_password = quote_plus(DB_PASSWORD)
+
+DB_URL = f"postgresql+psycopg2://{_user}:{_password}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 
 
 def get_engine():
