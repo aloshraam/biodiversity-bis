@@ -62,10 +62,66 @@ def read_gbif():
     print(f"  {len(df):,} rows, {df.shape[1]} columns")
     return df
 
+# =============================================================================
+# DATE PARSING
+# =============================================================================
+
+
+def parse_event_dates(df):
+    """
+    Turn GBIF's eventDate column into real dates, robustly.
+
+    GBIF's eventDate is not one format. A single download can contain:
+        2020-05-14                  a plain date
+        2020-05-14T09:32:00         a timestamp
+        2020-05-14T09:32:00+01:00   a timestamp with an offset
+        2020-05-14/2020-05-16       an interval
+        1998                        year only, for older museum records
+
+    pandas 2.x infers a single format from the first non-null value and coerces
+    everything else to NaT. With errors="coerce" that happens silently. On this
+    dataset it discarded 99% of rows.
+
+    Layered strategy:
+      1. For intervals, keep the start date.
+      2. Parse with format="mixed" so each value is handled on its own terms.
+      3. For anything still unparsed, rebuild from GBIF's year/month columns.
+
+    Day is set to 1 when rebuilding, which is safe because the temporal
+    indicator counts distinct year-months. Records with a year but no month are
+    still rejected — assigning an arbitrary month would fabricate seasonal
+    coverage that was never observed.
+    """
+    raw = df["eventDate"].astype("string")
+    raw = raw.str.split("/").str[0].str.strip()
+
+    parsed = pd.to_datetime(raw, format="mixed", errors="coerce", utc=True)
+    parsed = parsed.dt.tz_localize(None).copy()
+
+    unresolved = parsed.isna()
+    if unresolved.any() and {"year", "month"} <= set(df.columns):
+        year = pd.to_numeric(df.loc[unresolved, "year"], errors="coerce")
+        month = pd.to_numeric(df.loc[unresolved, "month"], errors="coerce")
+        usable = year.notna() & month.between(1, 12)
+        if usable.any():
+            rebuilt = pd.to_datetime(
+                {
+                    "year": year[usable].astype(int),
+                    "month": month[usable].astype(int),
+                    "day": 1,
+                },
+                errors="coerce",
+            )
+            parsed.loc[rebuilt.index] = rebuilt.to_numpy()
+            print(f"  recovered {usable.sum():,} dates from year/month columns")
+
+    return parsed
 
 # =============================================================================
 # STEP 1b — CLEAN
 # =============================================================================
+
+
 def clean(df):
     """
     Remove records that cannot support the analysis, counting each exclusion.
@@ -123,10 +179,7 @@ def clean(df):
     drop(df["speciesKey"].notna(), "not identified to species level")
 
     # --- has a usable date ----------------------------------------------
-    df["event_date"] = (
-        pd.to_datetime(df["eventDate"], errors="coerce", utc=True)
-          .dt.tz_localize(None)
-    )
+    df["event_date"] = parse_event_dates(df)
     drop(df["event_date"].notna(), "missing or unparseable date")
 
     # --- presence records only ------------------------------------------
