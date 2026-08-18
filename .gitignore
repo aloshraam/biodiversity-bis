@@ -1,0 +1,22 @@
+# Secrets
+.env
+
+# Data files — too large for git, and reproducible from the documented
+# GBIF download DOI and Overpass query in Appendix B.
+data/*.csv
+data/*.geojson
+data/*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

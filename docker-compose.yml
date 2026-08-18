@@ -1,0 +1,61 @@
+# =============================================================================
+# Bias-Aware Urban Biodiversity Mapping — Week 1
+# Local dev stack: PostGIS (spatial database) + pgAdmin (web UI)
+# =============================================================================
+# Usage:
+#   1. Copy .env.example to .env and edit the passwords.
+#   2. Run:   docker compose up -d
+#   3. PostGIS   -> localhost:5432  (user/pass from .env)
+#      pgAdmin   -> http://localhost:5050
+#   4. Stop:  docker compose down           (keeps data)
+#      Reset: docker compose down -v        (WIPES the database volume)
+# =============================================================================
+
+services:
+
+  # -------------------------------------------------------------------------
+  # PostGIS — PostgreSQL 16 with the PostGIS 3.4 spatial extension
+  # -------------------------------------------------------------------------
+  postgis:
+    image: postgis/postgis:16-3.4
+    container_name: bis_postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      # Persist database contents across restarts
+      - bis_postgis_data:/var/lib/postgresql/data
+      # Auto-run init.sql the FIRST time the container starts (empty volume only)
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # -------------------------------------------------------------------------
+  # pgAdmin — browser-based admin UI for PostgreSQL
+  # -------------------------------------------------------------------------
+  pgadmin:
+    image: dpage/pgadmin4:8
+    container_name: bis_pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "5050:80"
+    volumes:
+      - bis_pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      postgis:
+        condition: service_healthy
+
+volumes:
+  bis_postgis_data:
+  bis_pgadmin_data:
