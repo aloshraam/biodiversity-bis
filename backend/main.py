@@ -24,6 +24,7 @@ http://localhost:8000/docs for the automatically generated API documentation.
 """
 
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -123,6 +124,42 @@ def summary():
     }
 
 
+@app.get("/api/taxa", tags=["meta"])
+def taxa():
+    """
+    Distinct kingdoms and classes present in the data, each with a record
+    count, so the frontend can populate its filter dropdowns from what the
+    database actually contains rather than a hardcoded list that could drift
+    out of sync with it.
+
+    Classes are returned alongside their kingdom so the frontend can narrow
+    the class dropdown to whichever kingdom is selected.
+    """
+    with engine.begin() as conn:
+        kingdoms = conn.execute(text("""
+            SELECT s.kingdom, COUNT(*) AS records
+            FROM observations o
+            JOIN species s ON s.id = o.species_id
+            WHERE s.kingdom IS NOT NULL
+            GROUP BY s.kingdom
+            ORDER BY records DESC
+        """)).mappings().all()
+
+        classes = conn.execute(text("""
+            SELECT s.kingdom, s.class, COUNT(*) AS records
+            FROM observations o
+            JOIN species s ON s.id = o.species_id
+            WHERE s.class IS NOT NULL
+            GROUP BY s.kingdom, s.class
+            ORDER BY records DESC
+        """)).mappings().all()
+
+    return {
+        "kingdoms": [dict(k) for k in kingdoms],
+        "classes": [dict(c) for c in classes],
+    }
+
+
 # =============================================================================
 # THE MAP LAYER
 # =============================================================================
@@ -135,6 +172,14 @@ def hexagons(
     flagged_only: bool = Query(False,
         description="Return only hexagons flagged by the adopted stratified "
                      "artifact-flagging rule (see analysis/step5_residual.py)"),
+    kingdom: Optional[str] = Query(None,
+        description="Recompute species_count live, restricted to this kingdom"),
+    taxon_class: Optional[str] = Query(None,
+        description="Recompute species_count live, restricted to this taxonomic class"),
+    year_from: Optional[int] = Query(None, ge=1800,
+        description="Recompute species_count live, from this year onward"),
+    year_to: Optional[int] = Query(None, ge=1800,
+        description="Recompute species_count live, up to and including this year"),
     limit: int = Query(5000, ge=1, le=20000),
 ):
     """
@@ -146,17 +191,33 @@ def hexagons(
 
     Coordinates are rounded to five decimal places — roughly a metre. The
     hexagons are 100m across, so further precision would only inflate the
-    payload; on 2,357 cells this roughly halves the response size.
+    payload; on 2,350 cells this roughly halves the response size.
+
+    DESIGN DECISION — kingdom, taxon_class, year_from and year_to filter the
+    RICHNESS layer only. When any is supplied, species_count is recomputed
+    live from observations actually matching the filter (a genuine richness
+    count for that subset). confidence_score, quadrant and flagged_stratified
+    are NOT recomputed — they describe how much sampling effort stands behind
+    a cell, and that does not change because the caller is looking at a
+    subset of taxa or years. The response's "filtered" field tells the
+    caller whether species_count reflects a filter or the whole dataset; the
+    frontend uses it to warn when a filter is active but the visible layer
+    doesn't respond to it.
+
+    When no filter is supplied, this reads straight from the precomputed
+    grid_cells columns — the same fast path this endpoint always used.
     """
+    filtered = any([kingdom, taxon_class, year_from is not None, year_to is not None])
+
     clauses = ["confidence_score IS NOT NULL", "observation_count >= :minobs"]
     params = {"minobs": min_observations, "limit": limit}
 
     if quadrant:
         clauses.append("""
             CASE
-                WHEN species_count >  m.mr AND confidence_score >  m.mc THEN 'Q1'
-                WHEN species_count >  m.mr AND confidence_score <= m.mc THEN 'Q2'
-                WHEN species_count <= m.mr AND confidence_score >  m.mc THEN 'Q3'
+                WHEN grid_cells.species_count >  m.mr AND confidence_score >  m.mc THEN 'Q1'
+                WHEN grid_cells.species_count >  m.mr AND confidence_score <= m.mc THEN 'Q2'
+                WHEN grid_cells.species_count <= m.mr AND confidence_score >  m.mc THEN 'Q3'
                 ELSE 'Q4'
             END = :quadrant
         """)
@@ -165,18 +226,50 @@ def hexagons(
     if flagged_only:
         clauses.append("flagged_stratified IS TRUE")
 
+    richness_cte = ""
+    richness_join = ""
+    species_count_col = "grid_cells.species_count"
+
+    if filtered:
+        obs_clauses = ["o.h3_index IS NOT NULL"]
+        if kingdom:
+            obs_clauses.append("s.kingdom = :kingdom")
+            params["kingdom"] = kingdom
+        if taxon_class:
+            obs_clauses.append("s.class = :taxon_class")
+            params["taxon_class"] = taxon_class
+        if year_from is not None:
+            obs_clauses.append("o.observed_on >= :year_from_date")
+            params["year_from_date"] = date(year_from, 1, 1)
+        if year_to is not None:
+            obs_clauses.append("o.observed_on <= :year_to_date")
+            params["year_to_date"] = date(year_to, 12, 31)
+
+        # Date-range comparisons rather than EXTRACT(YEAR FROM ...) so this
+        # can use idx_obs_observed_on instead of scanning every row.
+        richness_cte = f""",
+        filtered_richness AS (
+            SELECT o.h3_index, COUNT(DISTINCT o.species_id) AS species_count
+            FROM observations o
+            JOIN species s ON s.id = o.species_id
+            WHERE {' AND '.join(obs_clauses)}
+            GROUP BY o.h3_index
+        )"""
+        richness_join = "LEFT JOIN filtered_richness fr ON fr.h3_index = grid_cells.h3_index"
+        species_count_col = "COALESCE(fr.species_count, 0)"
+
     sql = text(f"""
         WITH m AS (
             SELECT
                 PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY species_count) AS mr,
                 PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY confidence_score) AS mc
             FROM grid_cells WHERE confidence_score IS NOT NULL
-        )
+        ){richness_cte}
         SELECT
-            h3_index,
-            ST_AsGeoJSON(geom, 5)::json AS geometry,
+            grid_cells.h3_index,
+            ST_AsGeoJSON(grid_cells.geom, 5)::json AS geometry,
             observation_count,
-            species_count,
+            {species_count_col} AS species_count,
             unique_observer_count,
             road_proximity_ratio,
             rarefaction_slope,
@@ -185,12 +278,14 @@ def hexagons(
             confidence_score,
             flagged_stratified,
             CASE
-                WHEN species_count >  m.mr AND confidence_score >  m.mc THEN 'Q1'
-                WHEN species_count >  m.mr AND confidence_score <= m.mc THEN 'Q2'
-                WHEN species_count <= m.mr AND confidence_score >  m.mc THEN 'Q3'
+                WHEN grid_cells.species_count >  m.mr AND confidence_score >  m.mc THEN 'Q1'
+                WHEN grid_cells.species_count >  m.mr AND confidence_score <= m.mc THEN 'Q2'
+                WHEN grid_cells.species_count <= m.mr AND confidence_score >  m.mc THEN 'Q3'
                 ELSE 'Q4'
             END AS quadrant
-        FROM grid_cells, m
+        FROM grid_cells
+        CROSS JOIN m
+        {richness_join}
         WHERE {' AND '.join(clauses)}
         ORDER BY observation_count DESC
         LIMIT :limit
@@ -210,7 +305,7 @@ def hexagons(
             "properties": props,
         })
 
-    return {"type": "FeatureCollection", "features": features}
+    return {"type": "FeatureCollection", "features": features, "filtered": filtered}
 
 
 # =============================================================================

@@ -44,6 +44,16 @@
   }
   label.layer:hover { background: #f7f7f7; }
   label.layer input { margin-right: 8px; }
+  .filter-row { display: flex; gap: 6px; margin-bottom: 6px; }
+  .filter-row select, .filter-row input {
+    font-size: 12px; padding: 5px 6px; border: 1px solid #ddd; border-radius: 4px;
+    flex: 1; min-width: 0; font-family: inherit;
+  }
+  #filterNotice {
+    display: none; font-size: 11px; line-height: 1.4; color: #92400e;
+    background: #fffbeb; border: 1px solid #fde68a; border-radius: 5px;
+    padding: 7px 9px; margin-top: 8px;
+  }
   .stat { display: flex; justify-content: space-between; font-size: 13px;
           padding: 3px 0; }
   .stat span:last-child { font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -84,6 +94,17 @@
   <label class="layer"><input type="radio" name="layer" value="artifacts">
     Flagged artifacts only</label>
 
+  <h2>Filter richness by</h2>
+  <div class="filter-row">
+    <select id="kingdomFilter"><option value="">All kingdoms</option></select>
+    <select id="classFilter"><option value="">All classes</option></select>
+  </div>
+  <div class="filter-row">
+    <input type="number" id="yearFrom" placeholder="Year from">
+    <input type="number" id="yearTo" placeholder="Year to">
+  </div>
+  <div id="filterNotice"></div>
+
   <h2>Legend</h2>
   <div id="legend"></div>
 
@@ -98,6 +119,13 @@
 <script>
 const API = "";
 let geojson = null, layer = null, mode = "confidence";
+let filtered = false;
+let taxaData = { kingdoms: [], classes: [] };
+
+// Layers that describe whole-dataset sampling effort, not the current
+// taxonomic/temporal filter. See the DESIGN DECISION note in
+// backend/main.py's /api/hexagons docstring for why these don't change.
+const WHOLE_DATASET_LAYERS = ["confidence", "quadrant", "artifacts"];
 
 const map = L.map("map").setView([53.35, -6.26], 12);
 L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
@@ -227,16 +255,104 @@ async function showDetail(h3) {
     ).join("")}</table>`;
 }
 
-// --- load ------------------------------------------------------------------
-async function load() {
-  const [hexRes, sumRes] = await Promise.all([
-    fetch(`${API}/api/hexagons?limit=20000`),
-    fetch(`${API}/api/summary`),
-  ]);
-  geojson = await hexRes.json();
-  const s = await sumRes.json();
+// --- taxonomic/temporal filters ---------------------------------------------
+// Populates the dropdowns from what the database actually contains (see
+// GET /api/taxa) rather than a hardcoded species list that could drift.
+async function loadTaxa() {
+  const r = await fetch(`${API}/api/taxa`);
+  taxaData = await r.json();
 
-  maxRichness = Math.max(...geojson.features.map(f => f.properties.species_count));
+  const kSel = document.getElementById("kingdomFilter");
+  taxaData.kingdoms.forEach(k => {
+    const opt = document.createElement("option");
+    opt.value = k.kingdom;
+    opt.textContent = `${k.kingdom} (${k.records.toLocaleString()})`;
+    kSel.appendChild(opt);
+  });
+
+  populateClassDropdown();
+}
+
+function populateClassDropdown() {
+  const kingdom = document.getElementById("kingdomFilter").value;
+  const cSel = document.getElementById("classFilter");
+  const current = cSel.value;
+  cSel.innerHTML = '<option value="">All classes</option>';
+
+  const relevant = kingdom
+    ? taxaData.classes.filter(c => c.kingdom === kingdom)
+    : taxaData.classes;
+  relevant.forEach(c => {
+    const opt = document.createElement("option");
+    opt.value = c.class;
+    opt.textContent = `${c.class} (${c.records.toLocaleString()})`;
+    cSel.appendChild(opt);
+  });
+
+  // Keep the current selection if it's still valid for the new kingdom.
+  if (relevant.some(c => c.class === current)) cSel.value = current;
+}
+
+// A filter is active but only the richness layer reflects it — say so
+// explicitly whenever the user is looking at a layer that doesn't change.
+function updateFilterNotice() {
+  const el = document.getElementById("filterNotice");
+  if (filtered && WHOLE_DATASET_LAYERS.includes(mode)) {
+    el.style.display = "block";
+    el.textContent = "A taxonomic/temporal filter is active. This layer " +
+      "reflects the full dataset — sampling confidence, quadrant and " +
+      "flagged-artifact status don't change with the filter, only the " +
+      "Species richness layer does.";
+  } else {
+    el.style.display = "none";
+  }
+}
+
+// --- load --------------------------------------------------------------
+async function fetchHexagons() {
+  const params = new URLSearchParams({ limit: "20000" });
+  const kingdom = document.getElementById("kingdomFilter").value;
+  const taxonClass = document.getElementById("classFilter").value;
+  const yearFrom = document.getElementById("yearFrom").value;
+  const yearTo = document.getElementById("yearTo").value;
+  if (kingdom) params.set("kingdom", kingdom);
+  if (taxonClass) params.set("taxon_class", taxonClass);
+  if (yearFrom) params.set("year_from", yearFrom);
+  if (yearTo) params.set("year_to", yearTo);
+
+  const r = await fetch(`${API}/api/hexagons?${params.toString()}`);
+  geojson = await r.json();
+  filtered = !!geojson.filtered;
+
+  maxRichness = Math.max(1, ...geojson.features.map(f => f.properties.species_count));
+
+  if (layer) {
+    layer.clearLayers();
+    layer.addData(geojson);
+  } else {
+    layer = L.geoJSON(geojson, {
+      style,
+      onEachFeature: (f, l) => {
+        l.on("click", () => showDetail(f.properties.h3_index));
+        l.bindTooltip(
+          `${f.properties.species_count} species · ` +
+          `confidence ${Number(f.properties.confidence_score).toFixed(2)}`,
+          { sticky: true }
+        );
+      },
+    }).addTo(map);
+  }
+
+  drawLegend();
+  updateFilterNotice();
+}
+
+async function load() {
+  const [sumRes] = await Promise.all([
+    fetch(`${API}/api/summary`),
+    loadTaxa(),
+  ]);
+  const s = await sumRes.json();
 
   const t = s.totals, q = s.quadrants;
   const pct = n => ((n / t.hexagons) * 100).toFixed(1) + "%";
@@ -252,19 +368,7 @@ async function load() {
       <div class="stat"><span><span class="badge q4">Q4</span> gap</span><span>${pct(q.Q4 || 0)}</span></div>
     </div>`;
 
-  layer = L.geoJSON(geojson, {
-    style,
-    onEachFeature: (f, l) => {
-      l.on("click", () => showDetail(f.properties.h3_index));
-      l.bindTooltip(
-        `${f.properties.species_count} species · ` +
-        `confidence ${Number(f.properties.confidence_score).toFixed(2)}`,
-        { sticky: true }
-      );
-    },
-  }).addTo(map);
-
-  drawLegend();
+  await fetchHexagons();
 }
 
 document.querySelectorAll('input[name="layer"]').forEach(el => {
@@ -272,8 +376,17 @@ document.querySelectorAll('input[name="layer"]').forEach(el => {
     mode = e.target.value;
     layer.setStyle(style);
     drawLegend();
+    updateFilterNotice();
   });
 });
+
+document.getElementById("kingdomFilter").addEventListener("change", () => {
+  populateClassDropdown();
+  fetchHexagons();
+});
+document.getElementById("classFilter").addEventListener("change", fetchHexagons);
+document.getElementById("yearFrom").addEventListener("change", fetchHexagons);
+document.getElementById("yearTo").addEventListener("change", fetchHexagons);
 
 load().catch(err => {
   document.getElementById("stats").innerHTML =
