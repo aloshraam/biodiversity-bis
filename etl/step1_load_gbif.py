@@ -77,6 +77,7 @@ def parse_event_dates(df):
         2020-05-14T09:32:00+01:00   a timestamp with an offset
         2020-05-14/2020-05-16       an interval
         1998                        year only, for older museum records
+        1998/1999                   a year-range interval
 
     pandas 2.x infers a single format from the first non-null value and coerces
     everything else to NaT. With errors="coerce" that happens silently. On this
@@ -90,7 +91,21 @@ def parse_event_dates(df):
     Day is set to 1 when rebuilding, which is safe because the temporal
     indicator counts distinct year-months. Records with a year but no month are
     still rejected — assigning an arbitrary month would fabricate seasonal
-    coverage that was never observed.
+    coverage that was never observed. This applies even when the bare year
+    sits directly in eventDate itself (e.g. "1998"), or is what's left after
+    splitting a year-range interval (e.g. "1998/1999" -> "1998"): pandas'
+    format="mixed" would otherwise fabricate a January 1st on its own, so
+    these are routed through the same rebuild step as any other unresolved
+    value and rejected unless year/month columns supply a real month.
+
+    Returns
+    -------
+    parsed : pd.Series of parsed timestamps, NaT where unusable.
+    too_coarse : pd.Series[bool], True for rows that ended up NaT specifically
+        because a year was known — from eventDate itself or from the year
+        column — but no valid month was available. This is a distinct GBIF
+        data-quality signature ("we know the year, not the month") from
+        having no date information at all, so clean() reports it separately.
     """
     raw = df["eventDate"].astype("string")
     raw = raw.str.split("/").str[0].str.strip()
@@ -98,11 +113,24 @@ def parse_event_dates(df):
     parsed = pd.to_datetime(raw, format="mixed", errors="coerce", utc=True)
     parsed = parsed.dt.tz_localize(None).copy()
 
+    # A bare year like "1998" — whether written directly, or left over after
+    # splitting a year-range interval like "1998/1999" — parses under
+    # format="mixed" as 1998-01-01. Route these through the year/month
+    # rebuild below instead of accepting a fabricated January here.
+    bare_year = raw.str.fullmatch(r"\d{4}").astype("boolean").fillna(False)
+    parsed[bare_year] = pd.NaT
+
     unresolved = parsed.isna()
-    if unresolved.any() and {"year", "month"} <= set(df.columns):
-        year = pd.to_numeric(df.loc[unresolved, "year"], errors="coerce")
-        month = pd.to_numeric(df.loc[unresolved, "month"], errors="coerce")
-        usable = year.notna() & month.between(1, 12)
+    year_known = bare_year.copy()
+    month_ok = pd.Series(False, index=df.index)
+
+    if {"year", "month"} <= set(df.columns):
+        year = pd.to_numeric(df["year"], errors="coerce")
+        month = pd.to_numeric(df["month"], errors="coerce")
+        year_known |= year.notna()
+        month_ok = month.between(1, 12)
+
+        usable = unresolved & year.notna() & month_ok
         if usable.any():
             rebuilt = pd.to_datetime(
                 {
@@ -115,7 +143,8 @@ def parse_event_dates(df):
             parsed.loc[rebuilt.index] = rebuilt.to_numpy()
             print(f"  recovered {usable.sum():,} dates from year/month columns")
 
-    return parsed
+    too_coarse = parsed.isna() & year_known & ~month_ok
+    return parsed, too_coarse
 
 # =============================================================================
 # STEP 1b — CLEAN
@@ -179,7 +208,8 @@ def clean(df):
     drop(df["speciesKey"].notna(), "not identified to species level")
 
     # --- has a usable date ----------------------------------------------
-    df["event_date"] = parse_event_dates(df)
+    df["event_date"], too_coarse = parse_event_dates(df)
+    drop(~too_coarse, "date known only to year (no usable month)")
     drop(df["event_date"].notna(), "missing or unparseable date")
 
     # --- presence records only ------------------------------------------

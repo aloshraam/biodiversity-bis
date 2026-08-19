@@ -56,13 +56,22 @@ def normalise(series, method=None):
     if series.isna().all():
         return pd.Series(0.5, index=series.index)
 
+    # The constant-input guard sits BEFORE the branch, not inside the min-max
+    # arm, so that both methods agree. If every populated hexagon holds the
+    # same raw value the indicator cannot discriminate between them, and 0.5
+    # (neutral) is the honest output. Percentile rank would otherwise return
+    # the tie-averaged rank — 0.667 for three identical cells, 1.0 for a
+    # single cell — an arbitrary constant that differs from the min-max answer
+    # and would make the two methods incomparable in the sensitivity analysis.
+    # No indicator is constant in the Dublin dataset, so this changes none of
+    # the reported results; it removes a latent inconsistency.
+    lo, hi = series.min(), series.max()
+    if pd.isna(lo) or hi == lo:
+        return pd.Series(0.5, index=series.index)
+
     if method == "rank":
         return series.rank(pct=True)
 
-    lo, hi = series.min(), series.max()
-    if pd.isna(lo) or hi == lo:
-        # Every cell identical: the indicator carries no information here.
-        return pd.Series(0.5, index=series.index)
     return (series - lo) / (hi - lo)
 
 
@@ -71,7 +80,8 @@ def normalise(series, method=None):
 # =============================================================================
 def compute_road_proximity(engine):
     """
-    For each hexagon, what fraction of its observations sit within 50m of a road?
+    For each hexagon, what fraction of its observations sit within
+    config.ROAD_BUFFER_METRES of a road?
 
     The heavy lifting is done by PostGIS. ST_DWithin asks "are these two
     geometries within X of each other" and uses the spatial index to avoid

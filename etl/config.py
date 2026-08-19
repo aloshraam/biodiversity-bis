@@ -61,11 +61,18 @@ H3_RESOLUTION = 9
 # An observation is counted as "road-adjacent" if it falls within this many
 # metres of any road, path or track.
 #
-# Why 50m? The literature (Geurts et al. 2023) uses a 1km buffer, but in a city
+# The literature (Geurts et al. 2023) uses a 1km buffer, but in a city
 # essentially everything is within 1km of a road, so that threshold tells you
-# nothing. 50m is roughly "close enough that you could have seen it while
-# walking past without leaving the path". This adaptation is one of the things
-# that makes your project a contribution rather than a replication.
+# nothing. A sweep of six distances (5/10/15/20/30/50m — see
+# analysis/buffer_sweep.py, results in data/buffer_sweep.csv) showed the
+# choice controls how much the indicator can actually discriminate between
+# cells. At 50m, 74.4% of cells sat at the ceiling (ratio 1.0) and the
+# interquartile range collapsed to 0.005 — almost no cell could be told
+# apart from another. 15m gives the widest spread of any buffer tested:
+# standard deviation 0.356, with 17.0% of cells at the ceiling and 13.3% at
+# the floor (ratio 0.0), while staying above typical urban GPS error.
+# If this value changes, rerun analysis/buffer_sweep.py and update these
+# numbers rather than leaving them to describe the old value.
 ROAD_BUFFER_METRES = 15
 
 

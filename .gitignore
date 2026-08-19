@@ -20,3 +20,9 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# Claude Code local settings
+.claude/
+
+# Pre-rerun result snapshots
+data/_pre_datefix/
