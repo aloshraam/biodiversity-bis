@@ -54,6 +54,11 @@
     background: #fffbeb; border: 1px solid #fde68a; border-radius: 5px;
     padding: 7px 9px; margin-top: 8px;
   }
+  #yearRangeError {
+    display: none; font-size: 11px; line-height: 1.4; color: #b91c1c;
+    margin: -3px 0 6px;
+  }
+  .filter-row input.invalid { border-color: #b91c1c; background: #fef2f2; }
   .stat { display: flex; justify-content: space-between; font-size: 13px;
           padding: 3px 0; }
   .stat span:last-child { font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -103,6 +108,7 @@
     <input type="number" id="yearFrom" placeholder="Year from">
     <input type="number" id="yearTo" placeholder="Year to">
   </div>
+  <div id="yearRangeError">Year from must not be after year to.</div>
   <div id="filterNotice"></div>
 
   <h2>Legend</h2>
@@ -308,8 +314,29 @@ function updateFilterNotice() {
   }
 }
 
+// Checked before every fetch, and on input so the user gets feedback as
+// soon as the range is invalid rather than after a request round-trip.
+// The API rejects an invalid range too (HTTP 400) — this is convenience,
+// not the enforcement point.
+function yearRangeIsValid() {
+  const fromEl = document.getElementById("yearFrom");
+  const toEl = document.getElementById("yearTo");
+  const from = fromEl.value ? Number(fromEl.value) : null;
+  const to = toEl.value ? Number(toEl.value) : null;
+  const invalid = from !== null && to !== null && from > to;
+
+  const errEl = document.getElementById("yearRangeError");
+  if (invalid) errEl.textContent = "Year from must not be after year to.";
+  errEl.style.display = invalid ? "block" : "none";
+  fromEl.classList.toggle("invalid", invalid);
+  toEl.classList.toggle("invalid", invalid);
+  return !invalid;
+}
+
 // --- load --------------------------------------------------------------
 async function fetchHexagons() {
+  if (!yearRangeIsValid()) return;
+
   const params = new URLSearchParams({ limit: "20000" });
   const kingdom = document.getElementById("kingdomFilter").value;
   const taxonClass = document.getElementById("classFilter").value;
@@ -321,6 +348,13 @@ async function fetchHexagons() {
   if (yearTo) params.set("year_to", yearTo);
 
   const r = await fetch(`${API}/api/hexagons?${params.toString()}`);
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    document.getElementById("yearRangeError").textContent =
+      err.detail || `Request failed (HTTP ${r.status}).`;
+    document.getElementById("yearRangeError").style.display = "block";
+    return;
+  }
   geojson = await r.json();
   filtered = !!geojson.filtered;
 
@@ -385,8 +419,11 @@ document.getElementById("kingdomFilter").addEventListener("change", () => {
   fetchHexagons();
 });
 document.getElementById("classFilter").addEventListener("change", fetchHexagons);
-document.getElementById("yearFrom").addEventListener("change", fetchHexagons);
-document.getElementById("yearTo").addEventListener("change", fetchHexagons);
+["yearFrom", "yearTo"].forEach(id => {
+  const el = document.getElementById(id);
+  el.addEventListener("input", yearRangeIsValid);   // feedback as they type
+  el.addEventListener("change", fetchHexagons);      // fetch once they commit
+});
 
 load().catch(err => {
   document.getElementById("stats").innerHTML =

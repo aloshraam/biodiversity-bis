@@ -207,6 +207,10 @@ def hexagons(
     When no filter is supplied, this reads straight from the precomputed
     grid_cells columns — the same fast path this endpoint always used.
     """
+    if year_from is not None and year_to is not None and year_from > year_to:
+        raise HTTPException(400,
+            f"year_from ({year_from}) must not be after year_to ({year_to})")
+
     filtered = any([kingdom, taxon_class, year_from is not None, year_to is not None])
 
     clauses = ["confidence_score IS NOT NULL", "observation_count >= :minobs"]
