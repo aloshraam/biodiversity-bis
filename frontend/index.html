@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<!--
+  BioSignal — interactive map.
+
+  A single file with no build step, served directly by FastAPI. The React
+  version will replace this; the API contract stays identical, so nothing on
+  the backend needs to change when it does.
+
+  The central design decision here follows MacEachren et al. (2005): richness
+  and confidence are shown as SEPARATE toggleable layers rather than combined
+  into one bivariate colour scheme. The evidence in that literature is that
+  users read bivariate uncertainty encodings poorly. Letting someone switch
+  between "what the data says" and "how much to trust it" makes the comparison
+  explicit rather than asking them to decode it from a colour.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BioSignal — Sampling Confidence, Dublin</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, Helvetica, Arial, sans-serif; display: flex; height: 100vh;
+    overflow: hidden; color: #1a1a1a;
+  }
+  #map { flex: 1; }
+  #panel {
+    width: 340px; background: #fff; border-left: 1px solid #ddd;
+    overflow-y: auto; padding: 18px;
+  }
+  h1 { font-size: 19px; margin: 0 0 2px; }
+  .sub { font-size: 12px; color: #777; margin-bottom: 18px; }
+  h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: .05em;
+    color: #666; margin: 20px 0 8px; border-bottom: 1px solid #eee;
+    padding-bottom: 4px;
+  }
+  label.layer {
+    display: block; padding: 7px 9px; margin-bottom: 4px; border-radius: 5px;
+    cursor: pointer; font-size: 13px; border: 1px solid #e5e5e5;
+  }
+  label.layer:hover { background: #f7f7f7; }
+  label.layer input { margin-right: 8px; }
+  .stat { display: flex; justify-content: space-between; font-size: 13px;
+          padding: 3px 0; }
+  .stat span:last-child { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .legend-row { display: flex; align-items: center; font-size: 12px;
+                margin: 3px 0; }
+  .swatch { width: 15px; height: 15px; border-radius: 3px; margin-right: 8px;
+            border: 1px solid rgba(0,0,0,.15); flex-shrink: 0; }
+  #detail { font-size: 13px; }
+  #detail .empty { color: #999; font-style: italic; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  td { padding: 3px 0; }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px;
+           font-size: 11px; font-weight: 600; color: #fff; }
+  .q1 { background: #2E7D32; } .q2 { background: #C62828; }
+  .q3 { background: #757575; } .q4 { background: #EF6C00; }
+  .bar { height: 5px; background: #eee; border-radius: 3px; overflow: hidden;
+         margin: 2px 0 7px; }
+  .bar > div { height: 100%; background: #2E75B6; }
+  .note { font-size: 11px; color: #888; line-height: 1.45; margin-top: 6px; }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="panel">
+  <h1>BioSignal</h1>
+  <div class="sub">Sampling confidence in citizen science records — Dublin</div>
+
+  <h2>Layer</h2>
+  <label class="layer"><input type="radio" name="layer" value="confidence" checked>
+    Sampling confidence</label>
+  <label class="layer"><input type="radio" name="layer" value="richness">
+    Species richness (raw)</label>
+  <label class="layer"><input type="radio" name="layer" value="quadrant">
+    Quadrant classification</label>
+  <label class="layer"><input type="radio" name="layer" value="artifacts">
+    Flagged artifacts only</label>
+
+  <h2>Legend</h2>
+  <div id="legend"></div>
+
+  <h2>Study area</h2>
+  <div id="stats"></div>
+
+  <h2>Selected hexagon</h2>
+  <div id="detail"><div class="empty">Click a hexagon on the map.</div></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const API = "";
+let geojson = null, layer = null, mode = "confidence";
+
+const map = L.map("map").setView([53.35, -6.26], 12);
+L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+  attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+  maxZoom: 19,
+}).addTo(map);
+
+// --- colour scales ---------------------------------------------------------
+// Confidence runs red (untrustworthy) to green (trustworthy). Richness uses a
+// single-hue blue ramp deliberately: it is a quantity, not a judgement, and
+// using red-green for both would imply low richness is a bad thing rather
+// than simply a smaller number.
+function confidenceColour(v) {
+  if (v == null) return "#ccc";
+  const stops = [
+    [0.0, [198, 40, 40]], [0.25, [239, 108, 0]], [0.5, [251, 192, 45]],
+    [0.75, [124, 179, 66]], [1.0, [46, 125, 50]],
+  ];
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [a, ca] = stops[i], [b, cb] = stops[i + 1];
+    if (v <= b) {
+      const t = (v - a) / (b - a);
+      return `rgb(${ca.map((c, j) => Math.round(c + t * (cb[j] - c))).join(",")})`;
+    }
+  }
+  return "rgb(46,125,50)";
+}
+function richnessColour(v, max) {
+  const t = Math.sqrt(Math.min(v / max, 1));   // sqrt: richness is very skewed
+  const c = Math.round(255 - t * 200);
+  return `rgb(${c},${Math.round(255 - t * 130)},255)`;
+}
+const QUAD_COLOURS = { Q1: "#2E7D32", Q2: "#C62828", Q3: "#9E9E9E", Q4: "#EF6C00" };
+
+// --- styling ---------------------------------------------------------------
+let maxRichness = 1;
+function style(f) {
+  const p = f.properties;
+  let fill = "#ccc", opacity = 0.75;
+
+  if (mode === "confidence") {
+    fill = confidenceColour(p.confidence_score);
+  } else if (mode === "richness") {
+    fill = richnessColour(p.species_count, maxRichness);
+  } else if (mode === "quadrant") {
+    fill = QUAD_COLOURS[p.quadrant] || "#ccc";
+  } else if (mode === "artifacts") {
+    const isArtifact = p.quadrant === "Q2";
+    fill = isArtifact ? "#C62828" : "#e8e8e8";
+    opacity = isArtifact ? 0.85 : 0.15;
+  }
+  return { fillColor: fill, fillOpacity: opacity, color: "#fff",
+           weight: 0.4, opacity: 0.5 };
+}
+
+// --- legend ----------------------------------------------------------------
+function drawLegend() {
+  const el = document.getElementById("legend");
+  const row = (c, t) => `<div class="legend-row">
+      <div class="swatch" style="background:${c}"></div><div>${t}</div></div>`;
+
+  if (mode === "confidence") {
+    el.innerHTML =
+      row(confidenceColour(0.9), "0.8 – 1.0  well sampled") +
+      row(confidenceColour(0.65), "0.6 – 0.8") +
+      row(confidenceColour(0.4), "0.4 – 0.6") +
+      row(confidenceColour(0.2), "0.2 – 0.4") +
+      row(confidenceColour(0.02), "0.0 – 0.2  unreliable") +
+      `<div class="note">How much independent sampling effort stands behind
+       this cell's species count.</div>`;
+  } else if (mode === "richness") {
+    el.innerHTML =
+      row(richnessColour(maxRichness, maxRichness), "most species") +
+      row(richnessColour(maxRichness * 0.35, maxRichness), "moderate") +
+      row(richnessColour(1, maxRichness), "fewest species") +
+      `<div class="note">Raw counts, uncorrected. This is what an ordinary
+       biodiversity map shows you.</div>`;
+  } else if (mode === "quadrant") {
+    el.innerHTML =
+      row(QUAD_COLOURS.Q1, "Q1 — genuine hotspot") +
+      row(QUAD_COLOURS.Q2, "Q2 — likely artifact") +
+      row(QUAD_COLOURS.Q3, "Q3 — low diversity, well sampled") +
+      row(QUAD_COLOURS.Q4, "Q4 — data gap") +
+      `<div class="note">Split on the study-area medians for richness and
+       confidence.</div>`;
+  } else {
+    el.innerHTML = row("#C62828", "Flagged as likely artifact") +
+      `<div class="note">High reported richness, low confidence: the map may
+       be overstating what is here.</div>`;
+  }
+}
+
+// --- detail panel ----------------------------------------------------------
+async function showDetail(h3) {
+  const el = document.getElementById("detail");
+  el.innerHTML = '<div class="empty">Loading…</div>';
+
+  const r = await fetch(`${API}/api/hexagon/${h3}`);
+  if (!r.ok) { el.innerHTML = '<div class="empty">Not found.</div>'; return; }
+  const d = await r.json();
+  const c = d.cell;
+
+  const bar = (label, v) => `
+    <div style="font-size:12px;display:flex;justify-content:space-between">
+      <span>${label}</span><span>${v == null ? "–" : Number(v).toFixed(2)}</span>
+    </div>
+    <div class="bar"><div style="width:${(v ?? 0) * 100}%"></div></div>`;
+
+  el.innerHTML = `
+    <div style="font-family:monospace;font-size:11px;color:#888;margin-bottom:8px">
+      ${c.h3_index}</div>
+    <div class="stat"><span>Observations</span><span>${c.observation_count.toLocaleString()}</span></div>
+    <div class="stat"><span>Species</span><span>${c.species_count}</span></div>
+    <div class="stat"><span>Observers</span><span>${c.unique_observer_count}</span></div>
+    <div class="stat"><span>Confidence</span><span>${Number(c.confidence_score).toFixed(3)}</span></div>
+    <h2>Indicators</h2>
+    ${bar("Observer breadth", c.score_1_observers)}
+    ${bar("Temporal spread", c.score_2_temporal)}
+    ${bar("Away from roads", c.score_3_roads)}
+    ${bar("Discovery saturation", c.score_4_rarefaction)}
+    <h2>Commonest species</h2>
+    <table>${d.top_species.slice(0, 10).map(s =>
+      `<tr><td><i>${s.scientific_name}</i></td><td>${s.observations}</td></tr>`
+    ).join("")}</table>`;
+}
+
+// --- load ------------------------------------------------------------------
+async function load() {
+  const [hexRes, sumRes] = await Promise.all([
+    fetch(`${API}/api/hexagons?limit=20000`),
+    fetch(`${API}/api/summary`),
+  ]);
+  geojson = await hexRes.json();
+  const s = await sumRes.json();
+
+  maxRichness = Math.max(...geojson.features.map(f => f.properties.species_count));
+
+  const t = s.totals, q = s.quadrants;
+  const pct = n => ((n / t.hexagons) * 100).toFixed(1) + "%";
+  document.getElementById("stats").innerHTML = `
+    <div class="stat"><span>Hexagons</span><span>${t.hexagons.toLocaleString()}</span></div>
+    <div class="stat"><span>Observations</span><span>${Number(t.observations).toLocaleString()}</span></div>
+    <div class="stat"><span>Median richness</span><span>${t.median_richness}</span></div>
+    <div class="stat"><span>Median confidence</span><span>${Number(t.median_confidence).toFixed(3)}</span></div>
+    <div style="margin-top:10px">
+      <div class="stat"><span><span class="badge q1">Q1</span> genuine</span><span>${pct(q.Q1 || 0)}</span></div>
+      <div class="stat"><span><span class="badge q2">Q2</span> artifact</span><span>${pct(q.Q2 || 0)}</span></div>
+      <div class="stat"><span><span class="badge q3">Q3</span> low div.</span><span>${pct(q.Q3 || 0)}</span></div>
+      <div class="stat"><span><span class="badge q4">Q4</span> gap</span><span>${pct(q.Q4 || 0)}</span></div>
+    </div>`;
+
+  layer = L.geoJSON(geojson, {
+    style,
+    onEachFeature: (f, l) => {
+      l.on("click", () => showDetail(f.properties.h3_index));
+      l.bindTooltip(
+        `${f.properties.species_count} species · ` +
+        `confidence ${Number(f.properties.confidence_score).toFixed(2)}`,
+        { sticky: true }
+      );
+    },
+  }).addTo(map);
+
+  drawLegend();
+}
+
+document.querySelectorAll('input[name="layer"]').forEach(el => {
+  el.addEventListener("change", e => {
+    mode = e.target.value;
+    layer.setStyle(style);
+    drawLegend();
+  });
+});
+
+load().catch(err => {
+  document.getElementById("stats").innerHTML =
+    `<div style="color:#C62828;font-size:12px">Could not reach the API.<br>
+     Is uvicorn running?<br><br>${err}</div>`;
+});
+</script>
+</body>
+</html>
