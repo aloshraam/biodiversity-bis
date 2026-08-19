@@ -132,6 +132,9 @@ def hexagons(
         description="Hide hexagons with fewer records than this"),
     quadrant: Optional[str] = Query(None, pattern="^Q[1-4]$",
         description="Return only one quadrant"),
+    flagged_only: bool = Query(False,
+        description="Return only hexagons flagged by the adopted stratified "
+                     "artifact-flagging rule (see analysis/step5_residual.py)"),
     limit: int = Query(5000, ge=1, le=20000),
 ):
     """
@@ -159,6 +162,9 @@ def hexagons(
         """)
         params["quadrant"] = quadrant
 
+    if flagged_only:
+        clauses.append("flagged_stratified IS TRUE")
+
     sql = text(f"""
         WITH m AS (
             SELECT
@@ -177,6 +183,7 @@ def hexagons(
             score_1_observers, score_2_temporal,
             score_3_roads, score_4_rarefaction,
             confidence_score,
+            flagged_stratified,
             CASE
                 WHEN species_count >  m.mr AND confidence_score >  m.mc THEN 'Q1'
                 WHEN species_count >  m.mr AND confidence_score <= m.mc THEN 'Q2'

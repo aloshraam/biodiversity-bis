@@ -106,6 +106,10 @@ CREATE TABLE grid_cells (
     -- Final combined confidence score 0..1 (Week 3)
     confidence_score        NUMERIC(6,4),
 
+    -- Adopted artifact flag (Week 4) — stratified-by-record-count rule, written
+    -- by analysis/step5_residual.py, not by step3. See that file for the method.
+    flagged_stratified      BOOLEAN                   DEFAULT FALSE,
+
     updated_at              TIMESTAMPTZ               NOT NULL DEFAULT NOW(),
 
     CONSTRAINT chk_confidence_range

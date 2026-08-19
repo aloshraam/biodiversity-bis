@@ -145,7 +145,7 @@ function style(f) {
   } else if (mode === "quadrant") {
     fill = QUAD_COLOURS[p.quadrant] || "#ccc";
   } else if (mode === "artifacts") {
-    const isArtifact = p.quadrant === "Q2";
+    const isArtifact = p.flagged_stratified === true;
     fill = isArtifact ? "#C62828" : "#e8e8e8";
     opacity = isArtifact ? 0.85 : 0.15;
   }
@@ -185,8 +185,11 @@ function drawLegend() {
        confidence.</div>`;
   } else {
     el.innerHTML = row("#C62828", "Flagged as likely artifact") +
-      `<div class="note">High reported richness, low confidence: the map may
-       be overstating what is here.</div>`;
+      `<div class="note">Adopted rule: cells are compared only against others
+       with a similar record count, then flagged if richness is above and
+       confidence is in the bottom 20% of that group. This is the stratified
+       rule, not a simple study-area-wide median split — see Chapter 4 for
+       why the median split was rejected.</div>`;
   }
 }
 

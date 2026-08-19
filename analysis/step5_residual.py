@@ -35,6 +35,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy import stats
+from sqlalchemy import text
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "etl"))
 import config
@@ -212,7 +213,38 @@ def median_flags(df, score_col="confidence_score"):
     return set(df.loc[(df["species_count"] > mr) & (df[score_col] <= mc), "h3_index"])
 
 
+def write_back(engine, df):
+    """
+    Save the adopted flagging rule into grid_cells, following the same
+    staging-table pattern step3_indicators.write_back() uses.
+
+    The column is added here with IF NOT EXISTS rather than only in
+    database/init.sql, because init.sql only runs against a fresh database.
+    An existing database — like the one this project has been running
+    against — never re-executes it, so without this the column would never
+    appear outside a full rebuild.
+    """
+    print("\nWriting flagged_stratified to the database ...")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            ALTER TABLE grid_cells
+            ADD COLUMN IF NOT EXISTS flagged_stratified BOOLEAN DEFAULT FALSE
+        """))
+        df[["h3_index", "flagged_stratified"]].to_sql(
+            "flag_staging", conn, if_exists="replace", index=False)
+        conn.execute(text("""
+            UPDATE grid_cells g SET
+                flagged_stratified = s.flagged_stratified,
+                updated_at         = NOW()
+            FROM flag_staging s
+            WHERE g.h3_index = s.h3_index
+        """))
+        conn.execute(text("DROP TABLE flag_staging"))
+    print("  saved")
+
+
 def main():
+    engine = config.get_engine()
     path = config.DATA_DIR / "hexagon_scores.csv"
     if not path.exists():
         sys.exit(f"\n{path} not found. Run etl/step3_indicators.py first.\n")
@@ -305,6 +337,8 @@ def main():
     print("when recording stopped.")
 
     # ------------------------------------------------------------------
+    write_back(engine, df)
+
     out = config.DATA_DIR / "hexagon_scores_v2.csv"
     df.to_csv(out, index=False)
     print(f"\nSaved to {out.name}")
