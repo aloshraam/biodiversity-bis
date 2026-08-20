@@ -42,14 +42,18 @@ MAX_LON = -6.15
 # =============================================================================
 # HEXAGON GRID
 # =============================================================================
-# H3 resolution 9 gives hexagons roughly 100 metres across (about 0.1 km2).
+# H3 resolution 9 hexagons have an area of ~0.105 km2 and are ~350m across
+# flat-to-flat (edge length is 200.8m -- edge and flat-to-flat width differ
+# by a factor of sqrt(3), so quoting the wrong one understates the cell by
+# almost half. Verified against our own h3 install, not the H3 docs table.)
 #
 # Why 9 and not 8 or 10?
-#   Resolution 8 (~460m) is too coarse: a single cell could contain both a
-#     well-walked path and an untouched field, which averages the bias away.
-#   Resolution 10 (~65m) is too fine: most cells would hold zero or one
-#     observation, and you cannot compute a meaningful rarefaction curve from
-#     one record.
+#   Resolution 8 (~0.74 km2, ~920m flat-to-flat) is too coarse: a single
+#     cell could contain both a well-walked path and an untouched field,
+#     which averages the bias away.
+#   Resolution 10 (~0.015 km2, ~130m flat-to-flat) is too fine: most cells
+#     would hold zero or one observation, and you cannot compute a
+#     meaningful rarefaction curve from one record.
 # Resolution 9 is the compromise. If your data turns out sparse, dropping to 8
 # is a legitimate change — just record that you made it, and why.
 H3_RESOLUTION = 9

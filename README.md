@@ -23,7 +23,7 @@ at Maynooth University.
   (originating in iNaturalist), road/path geometry from OpenStreetMap via the
   [Overpass API](https://overpass-api.de/)
 - **Current scale:** 368,398 retained observations, 3,697 species, 2,350
-  hexagons at H3 resolution 9 (~100m cells)
+  hexagons at H3 resolution 9 (~350m flat-to-flat, ~0.105 km2 each)
 
 ## Prerequisites
 

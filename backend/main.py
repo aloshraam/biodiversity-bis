@@ -190,7 +190,7 @@ def hexagons(
     across the connection for no benefit.
 
     Coordinates are rounded to five decimal places — roughly a metre. The
-    hexagons are 100m across, so further precision would only inflate the
+    hexagons are ~350m across (flat-to-flat), so further precision would only inflate the
     payload; on 2,350 cells this roughly halves the response size.
 
     DESIGN DECISION — kingdom, taxon_class, year_from and year_to filter the

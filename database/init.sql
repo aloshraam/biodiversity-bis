@@ -75,7 +75,7 @@ COMMENT ON COLUMN habitats.feature_type IS 'Coarse category derived from OSM tag
 
 
 -- =============================================================================
--- 3. GRID_CELLS — H3 hexagonal grid (resolution 9, ~100 m edge)
+-- 3. GRID_CELLS — H3 hexagonal grid (resolution 9, ~350 m flat-to-flat)
 -- =============================================================================
 -- Populated in Week 2 by Python: for each observation compute its H3 index,
 -- then write one row per distinct hex covering any observation in the bbox.
@@ -94,7 +94,9 @@ CREATE TABLE grid_cells (
     last_observation_date   DATE,
 
     -- Raw confidence signals (Week 3)
-    road_proximity_ratio    NUMERIC(6,4),    -- 0..1 : fraction of obs within 100 m of a road
+    road_proximity_ratio    NUMERIC(6,4),    -- 0..1 : fraction of observations within the
+                                              -- configured road buffer distance (see
+                                              -- ROAD_BUFFER_METRES in etl/config.py)
     rarefaction_slope       NUMERIC(10,6),   -- slope of cumulative unique species over time
 
     -- Normalised sub-scores 0..1 (Week 3)
