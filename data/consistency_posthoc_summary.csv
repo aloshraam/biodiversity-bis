@@ -1,0 +1,2 @@
+n_scorable,n_below_or_at_median,n_predicted_high,n_predicted_low,mean_confidence_predicted_high,median_confidence_predicted_high,mean_confidence_predicted_low,median_confidence_predicted_low,mannwhitney_u,mannwhitney_p_one_sided,n_permutations,permutation_p_one_sided
+11,1,6,5,0.7780118702469904,0.7846476532365962,0.5941098138315153,0.6223532811246875,26.0,0.025974025974025976,462,0.025974025974025976
