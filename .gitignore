@@ -24,3 +24,6 @@ htmlcov/
 
 # Pre-rerun result snapshots
 data/_pre_datefix/
+
+# Hand-authored evaluation input - evidence, not bulk data
+!data/consistency_predictions.csv

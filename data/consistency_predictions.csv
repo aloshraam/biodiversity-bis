@@ -1,0 +1,13 @@
+location,lat,lon,predicted_confidence,evidence,h3_index
+Phoenix Park,53.362791,-6.325293,high,"A large park with an interconnected network of roads and paths crossing the cell, so a recorder could cover most of it.",89182c12bc7ffff
+Castleknock - enclosed open ground,53.370002,-6.314098,low,"A small patch of open ground enclosed by housing, with no path entering the cell.",89182c1283bffff
+Sean Moore Park,53.33707,-6.21312,high,Walking and running routes cross the cell; open parkland with access from several directions.,89182c166c3ffff
+Dublin Bay - tidal mudflats,53.330833,-6.202292,low,"Tidal mudflat out from the shoreline, with no walking route across it.",89182c16617ffff
+Fairview Park,53.362391,-6.233442,high,"Inside Fairview Park; multiple roads and paths run through the cell, with dense housing immediately alongside.",89182c8d87bffff
+Clontarf East - residential streets,53.374727,-6.176783,high,"A dense network of residential streets and footpaths crosses this cell, with open access from several directions.",89182c8dd83ffff
+Clontarf East - block interior,53.372289,-6.169521,low,"Set back from the residential streets, with dense tree cover and no footpath entering the cell.",89182c8ce4bffff
+Kilmainham - memorial park,53.344205,-6.319635,high,"An open memorial park with paths throughout, visited daily, adjoining a dense residential area.",89182c1765bffff
+St James - residential block interior,53.345277,-6.30529,low,"East of Heuston Station, inside a residential block; dense tree cover and no path running through the cell.",89182c176cfffff
+Newlands golf course,53.307004,-6.389679,low,Inside a private golf course - enclosed ground with no public route through the cell.,89182c10b63ffff
+Tymon Park - lakeside,53.302606,-6.335927,high,"Inside Tymon Park near the lake, with interconnecting paths and open ground across the cell.",89182c15443ffff
+Templeogue golf course,53.294959,-6.326951,low,Inside a private golf course beside woodland; no public route through the cell.,89182c15463ffff
