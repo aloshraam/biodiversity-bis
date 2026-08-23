@@ -1,25 +1,15 @@
 """
 test_step2_fetch_roads.py — automated tests for the Overpass road fetch.
 
-WHY THIS FILE EXISTS
---------------------
-Bug #4 in the development log: Overpass answered with HTTP 200 and zero
-ways, the script treated the 200 as success, and wrote an empty road file.
-Every hexagon's road-proximity ratio would then have come out as "nowhere
-near a road" for a reason that had nothing to do with where anyone actually
-recorded a species — a silent, plausible-looking wrong answer, exactly the
-kind this project keeps finding. fetch() now distinguishes "the server
-answered" from "the server had anything to say": a 200 with zero elements
-is treated the same as a timeout, and the next mirror is tried instead.
+Regression coverage for bug #4: Overpass answered HTTP 200 with zero
+ways, the script treated the 200 as success, and wrote an empty road
+file — every hexagon's road-proximity ratio would then read "nowhere
+near a road" for a reason unrelated to the actual data. fetch() now
+treats a 200 with zero elements the same as a timeout and tries the next
+mirror instead.
 
-The regression test below is the one that matters. It stubs every mirror to
-return a 200 with an empty elements list and asserts fetch() refuses to
-hand that back as data — the same way test_completely_unsaturated_gives_one
-in test_indicators.py asserts the rarefaction slope isn't allowed to
-silently return the wrong number for a case that used to be miscounted.
-
-No test in this file makes a network call. Every case that would otherwise
-reach Overpass stubs requests.post instead.
+No test in this file makes a network call — requests.post is stubbed
+everywhere it would otherwise be reached.
 
 RUN THEM WITH:
     pytest tests/test_step2_fetch_roads.py -v
@@ -94,17 +84,12 @@ def output_path(monkeypatch, tmp_path):
 # BUG #4 REGRESSION — HTTP 200 with zero ways must not be treated as success
 # =============================================================================
 class TestZeroWaysRegression:
-    """
-    Dublin has tens of thousands of ways. A 200 response with an empty
-    elements list does not mean "Dublin has no roads" — it means this
-    mirror's database is stale or partial. The old code did not make that
-    distinction: any 200 was success, so an empty body flowed straight
-    through to a written file of zero road segments.
-    """
+    """A 200 with an empty elements list means this mirror's data is
+    stale, not that there are no roads — the old code didn't make that
+    distinction and let it through as success."""
 
     def test_fetch_refuses_a_200_with_no_elements(self, monkeypatch):
-        # Every mirror answers 200 with elements: [] — the exact shape of
-        # bug #4. fetch() must not return this as usable data.
+        # Every mirror answers 200 with elements: [] — the shape of bug #4.
         monkeypatch.setattr(
             step2.requests, "post",
             lambda *a, **k: FakeResponse(status_code=200, json_data={"elements": []}),
@@ -186,15 +171,10 @@ class TestValidResponseProducesExpectedGeometry:
 # NODES BUT NO WAYS
 # =============================================================================
 class TestNodesWithoutWays:
-    """
-    A response can be non-empty and still contain nothing usable. Overpass
-    can return nodes — the individual points a way is built from — without
-    any 'way' element at all. fetch()'s guard only counts elements, so this
-    passes fetch() (the list isn't empty); it's to_geojson()'s own "nothing
-    survived filtering" guard that has to catch it instead. Two separate
-    defenses for two different shapes of "nothing useful came back", and
-    this is the test that keeps them from collapsing into one untested gap.
-    """
+    """A response can be non-empty and still contain nothing usable:
+    Overpass can return nodes with no 'way' element at all. fetch()'s
+    guard only counts elements, so this passes fetch(); it's
+    to_geojson()'s own "nothing survived filtering" guard that catches it."""
 
     def test_fetch_accepts_it_since_it_only_counts_elements(self, monkeypatch):
         monkeypatch.setattr(

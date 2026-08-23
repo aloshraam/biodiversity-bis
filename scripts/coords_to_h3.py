@@ -1,27 +1,14 @@
 """
 coords_to_h3.py — attach H3 cell IDs to the consistency-prediction sites.
 
-WHAT THIS DOES
---------------
 data/consistency_predictions.csv holds predictions made by hand, before
-looking at any computed score: for a named place, a lat/lon, a predicted
-confidence ("high"/"low") and the reasoning behind it. This script's only
-job is to work out which hexagon each point falls into and add that as an
-h3_index column, so the predictions can later be joined against
-hexagon_scores.csv for comparison.
+looking at any computed score. This adds only an h3_index column so the
+predictions can later be joined against hexagon_scores.csv — it must never
+read hexagon_scores.csv, query grid_cells, or otherwise look up a
+confidence score, quadrant or record count here, or the predictions
+wouldn't be blind anymore.
 
-WHY IT DOES NOTHING ELSE
--------------------------
-The predictions are only a meaningful check if they were made blind. This
-script must never read hexagon_scores.csv, query grid_cells, or otherwise
-look up a confidence score, quadrant or record count for these cells --
-doing so here, even just to print it, would contaminate a file that is
-supposed to record a judgement made before that information existed.
-Comparing predictions against actual outcomes is a deliberately separate,
-later step.
-
-RUN IT WITH:
-    python scripts/coords_to_h3.py
+Run with: python scripts/coords_to_h3.py
 """
 
 import sys

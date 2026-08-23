@@ -1,32 +1,15 @@
 """
 test_indicators.py — automated tests for the scoring logic.
 
-WHY THIS FILE EXISTS
---------------------
-Success criterion Q1 in your dissertation promises at least 70% line coverage
-of the scoring module. This is where that comes from.
+Writing these caught a genuine off-by-one in rarefaction_slope: the
+denominator counted one observation too many, so a hexagon where every
+record was a new species scored 0.91 instead of 1.0.
 
-There is also a practical reason. Writing these tests caught a genuine
-off-by-one error in rarefaction_slope: the denominator counted one observation
-too many, so a hexagon where every single record was a new species scored 0.91
-instead of 1.0. That bug would have quietly biased every confidence score in
-the study, and no amount of staring at the map would have revealed it.
-
-That story is worth telling in Section 3.11 (Development Issues and Fixes).
-Examiners like evidence that your tests do something.
-
-A NOTE ON THE NORMALISATION TESTS
----------------------------------
-An earlier version of this file called normalise() without specifying a
-method, so the tests silently inherited whatever config.NORMALISATION happened
-to be. When the default changed from "minmax" to "rank" — a deliberate change,
-documented in Section 3.11 — four tests broke, because they were asserting
-min-max behaviour against a rank implementation.
-
-The lesson is the one this project keeps relearning: a test that depends on
-global configuration is not testing the function, it is testing the config.
-Every test below names the method it is exercising, and one separate test
-checks that the default wiring points where config says it should.
+Every normalisation test names the method it exercises explicitly rather
+than relying on config.NORMALISATION — an earlier version called
+normalise() without a method and silently inherited whatever the default
+happened to be, so four tests broke when the default changed from minmax
+to rank without anyone touching those tests.
 
 RUN THEM WITH:
     pytest tests/ -v
@@ -55,36 +38,26 @@ from step3_indicators import (
 )
 
 
-# =============================================================================
-# RAREFACTION SLOPE
-# =============================================================================
 class TestRarefactionSlope:
-    """
-    The slope should be near 0 when sampling is saturated (we keep re-seeing
-    the same species) and near 1 when it is not (every record is something new).
-    """
+    """Near 0 when sampling is saturated (re-seeing the same species),
+    near 1 when it isn't (every record is new)."""
 
     def test_saturated_curve_gives_low_slope(self):
-        # 63 observations, only 3 species, all found immediately.
         sequence = [1, 2, 3] + [1, 2, 3] * 20
         assert rarefaction_slope(sequence) < 0.1
 
     def test_completely_unsaturated_gives_one(self):
-        # Every observation is a species never seen before. This is the
-        # regression test for the off-by-one in the denominator: with
-        # (n - cut + 1) instead of (n - cut) this returned 0.91.
+        # Regression test for the denominator off-by-one: (n - cut + 1)
+        # instead of (n - cut) returned 0.91 here.
         assert rarefaction_slope(list(range(40))) == pytest.approx(1.0)
 
     def test_too_few_records_returns_worst_case(self):
-        # A hexagon with 3 records genuinely is under-sampled, so 1.0 is the
-        # honest answer rather than a missing value.
         assert rarefaction_slope([1, 2, 3]) == 1.0
 
     def test_single_species_repeated(self):
         assert rarefaction_slope([7] * 50) == pytest.approx(0.0)
 
     def test_partly_saturated_sits_in_between(self):
-        # Half the tail observations are species never seen before.
         assert rarefaction_slope([1, 1, 2, 2, 3, 3, 4, 4]) == pytest.approx(0.5)
 
     def test_five_records_is_the_boundary(self):
@@ -92,9 +65,6 @@ class TestRarefactionSlope:
         assert rarefaction_slope([1, 1, 1, 1, 1]) == pytest.approx(0.0)
 
     def test_empty_tail_returns_worst_case(self):
-        # tail_fraction=0 leaves no observations in the tail, so there is no
-        # gradient to measure. The guard must return the worst case rather
-        # than divide by zero.
         assert rarefaction_slope(list(range(10)), tail_fraction=0.0) == 1.0
 
     @pytest.mark.parametrize("sequence", [
@@ -108,13 +78,9 @@ class TestRarefactionSlope:
         assert 0.0 <= rarefaction_slope(sequence) <= 1.0
 
 
-# =============================================================================
-# NORMALISATION — MIN-MAX
-# =============================================================================
 class TestNormaliseMinMax:
-    """Min-max is no longer the default, but it is still offered as a
-    configuration option and the sensitivity analysis compares the two
-    against each other, so it has to keep working."""
+    """Not the default, but still a config option compared against rank
+    in the sensitivity analysis."""
 
     def test_maps_min_to_zero_and_max_to_one(self):
         result = normalise(pd.Series([1, 5, 10]), method="minmax")
@@ -126,9 +92,6 @@ class TestNormaliseMinMax:
         assert result.iloc[1] == pytest.approx(0.5)
 
     def test_identical_values_return_neutral(self):
-        # If every hexagon has the same value, the indicator carries no
-        # information, so 0.5 (neutral) is the correct output rather than
-        # a division-by-zero error.
         assert (normalise(pd.Series([7, 7, 7]), method="minmax") == 0.5).all()
 
     def test_single_row_returns_neutral(self):
@@ -141,9 +104,6 @@ class TestNormaliseMinMax:
         assert result.max() <= 1.0
 
 
-# =============================================================================
-# NORMALISATION — RANK (the current default)
-# =============================================================================
 class TestNormaliseRank:
 
     def test_largest_value_maps_to_one(self):
@@ -155,29 +115,20 @@ class TestNormaliseRank:
         assert result.iloc[1] < result.iloc[2] < result.iloc[0]
 
     def test_outlier_does_not_flatten_the_rest(self):
-        """
-        Regression test for the normalisation failure in Section 3.11.
-
-        Observer count in the Dublin data has a median of 5 and a maximum of
-        1,983 (skew 23.7). Under min-max the median hexagon normalised to
-        0.003, so the indicator was effectively absent from the composite and
-        removing it changed the flagged set by nothing at all (Jaccard 1.000).
-        Rank normalisation must leave the median near 0.5.
-        """
+        """Observer count has a median of 5 and a max of 1,983 (skew
+        23.7). Under min-max the median hexagon normalised to 0.003;
+        rank must leave the median near 0.5."""
         values = pd.Series(list(range(1, 100)) + [1983])
         assert normalise(values, method="minmax").median() < 0.10
         assert normalise(values, method="rank").median() == pytest.approx(0.5, abs=0.05)
 
     def test_identical_values_return_neutral(self):
-        # Both methods must agree here. Percentile rank on its own returns the
-        # tie-averaged rank (0.667 for three identical cells), which is an
-        # arbitrary constant rather than a neutral one, and would make the two
-        # normalisation methods incomparable in the sensitivity analysis.
+        # Plain percentile rank would give the tie-averaged rank (0.667
+        # for three identical cells) instead of a neutral 0.5.
         assert (normalise(pd.Series([7, 7, 7]), method="rank") == 0.5).all()
 
     def test_single_row_returns_neutral(self):
-        # Rank alone would give 1.0 here — the single cell "exceeds 100% of
-        # the others" — silently awarding full marks to a lone hexagon.
+        # Rank alone gives 1.0 here (exceeds 100% of the others).
         assert (normalise(pd.Series([3]), method="rank") == 0.5).all()
 
     def test_output_always_in_range(self):
@@ -187,14 +138,9 @@ class TestNormaliseRank:
         assert result.max() <= 1.0
 
 
-# =============================================================================
-# NORMALISATION — DEFAULT WIRING AND EDGE CASES
-# =============================================================================
 class TestNormaliseDefaults:
 
     def test_default_follows_config(self):
-        """The failure this file was rewritten to prevent: the tests must know
-        which method the pipeline is actually running."""
         values = pd.Series([1, 2, 3, 4, 100])
         expected = normalise(values, method=config.NORMALISATION)
         pd.testing.assert_series_equal(normalise(values), expected)
@@ -209,17 +155,10 @@ class TestNormaliseDefaults:
         assert len(normalise(pd.Series([], dtype=float))) == 0
 
 
-# =============================================================================
-# COMPOSITE SCORE
-# =============================================================================
 class TestBuildScores:
-    """
-    build_scores() normally reads three tables out of PostGIS. The three
-    compute_* functions are replaced with fixed frames here so the arithmetic
-    that combines them can be tested without a database — the join, the two
-    inversions, the fill values and the weighted sum are the parts that can
-    actually be wrong.
-    """
+    """build_scores() normally reads three tables from PostGIS; the
+    compute_* functions are stubbed here so the join/inversion/fill/weight
+    arithmetic can be tested without a database."""
 
     HEXES = {"a", "b", "c"}
 
@@ -256,21 +195,17 @@ class TestBuildScores:
         assert df["confidence_score"].notna().all()
 
     def test_road_and_rarefaction_are_inverted(self, monkeypatch):
-        """Both raw quantities rise as reliability falls, so the sub-scores
-        must run the other way."""
         self._install_fakes(monkeypatch)
         df = build_scores(engine=None).set_index("h3_index")
-        # 'a' has no records near roads (good) but a fully unsaturated
-        # curve (bad); 'c' is the reverse.
+        # 'a': no records near roads (good) but fully unsaturated (bad); 'c' reversed.
         assert df.loc["a", "score_3_roads"] == pytest.approx(1.0)
         assert df.loc["c", "score_3_roads"] == pytest.approx(0.0)
         assert df.loc["a", "score_4_rarefaction"] == pytest.approx(0.0)
         assert df.loc["c", "score_4_rarefaction"] == pytest.approx(1.0)
 
     def test_missing_indicators_fall_back_to_worst_case(self, monkeypatch):
-        """A hexagon absent from the road or rarefaction join must not become
-        NaN. Silent NaNs propagating into the composite are exactly the class
-        of failure documented in Section 3.11."""
+        """A hexagon absent from the road/rarefaction join must not
+        become NaN — a NaN would propagate silently into the composite."""
         self._install_fakes(
             monkeypatch,
             roads=pd.DataFrame({"h3_index": ["a"], "road_proximity_ratio": [0.4]}),
@@ -282,9 +217,8 @@ class TestBuildScores:
         assert df["confidence_score"].notna().all()
 
     def test_weights_change_the_result(self, monkeypatch):
-        """The sensitivity analysis works by passing a different weights dict.
-        If the weights argument were ignored, that whole analysis would be
-        measuring nothing — and it would look like a very stable result."""
+        """The sensitivity analysis passes a different weights dict — if
+        this argument were ignored that analysis would measure nothing."""
         self._install_fakes(monkeypatch)
         default = build_scores(engine=None)["confidence_score"].to_numpy()
         self._install_fakes(monkeypatch)
@@ -306,21 +240,10 @@ class TestBuildScores:
         assert set(config.ALTERNATIVE_WEIGHTS[name]) == set(config.DEFAULT_WEIGHTS)
 
 
-# =============================================================================
-# THE DATABASE-BACKED INDICATORS
-# =============================================================================
 class _FakeEngine:
-    """
-    Stands in for a SQLAlchemy engine.
-
-    The SQL in these three functions is exercised for real every time the
-    pipeline runs against PostGIS — that is an integration concern, and a
-    unit test cannot verify a spatial join anyway. What a unit test *can*
-    verify is the pandas code that shapes whatever the query hands back:
-    the ratio arithmetic, the group-by, the fill values. That is where the
-    silent errors documented in Section 3.11 lived, so that is what is
-    tested here.
-    """
+    """Stands in for a SQLAlchemy engine. The SQL itself only gets
+    exercised for real against PostGIS; what's tested here is the pandas
+    code that shapes whatever a query hands back."""
 
     def begin(self):
         engine = self
@@ -339,8 +262,6 @@ class TestDatabaseBackedIndicators:
 
     @staticmethod
     def _fake_query(monkeypatch, frame):
-        """Replace pandas' SQL reader with one that returns a fixed frame and
-        records the statement it was asked to run."""
         captured = {}
 
         def _read_sql(sql, conn, *a, **k):
@@ -369,9 +290,6 @@ class TestDatabaseBackedIndicators:
         assert list(out.columns) == ["h3_index", "road_proximity_ratio"]
 
     def test_configured_buffer_reaches_the_query(self, monkeypatch):
-        """The buffer distance is interpolated into the SQL. If config were
-        not wired through, every road figure in Chapter 4 would silently
-        describe a different buffer than the one the dissertation reports."""
         captured = self._fake_query(monkeypatch, pd.DataFrame({
             "h3_index": ["a"], "total_obs": [1], "near_road": [1],
         }))
@@ -393,10 +311,6 @@ class TestDatabaseBackedIndicators:
         assert out.loc["b", "rarefaction_slope"] == pytest.approx(1.0)
 
     def test_effort_query_counts_distinct_months_not_days(self, monkeypatch):
-        """Temporal spread is distinct year-months. A hexagon visited every
-        January for four years has a four-year range but one month of
-        seasonal coverage, and would miss everything that only appears in
-        summer."""
         captured = self._fake_query(monkeypatch, pd.DataFrame({
             "h3_index": ["a"], "observer_count": [3], "month_count": [7],
         }))
@@ -406,9 +320,6 @@ class TestDatabaseBackedIndicators:
         assert out.loc[0, "month_count"] == 7
 
 
-# =============================================================================
-# QUADRANT CLASSIFICATION
-# =============================================================================
 class TestQuadrants:
 
     @staticmethod
@@ -449,10 +360,8 @@ class TestQuadrants:
         assert total == len(out)
 
     def test_high_richness_low_confidence_is_q2(self):
-        """The case the whole project exists to detect."""
         scores, richness = self._four_cells()
         out = classify_quadrants(scores, richness).set_index("h3_index")
-        # 'b' has high richness but the lowest confidence -> artifact
         assert out.loc["b", "quadrant"] == "Q2"
 
     def test_all_four_quadrants_are_reachable(self):
@@ -464,9 +373,9 @@ class TestQuadrants:
         assert out.loc["d", "quadrant"] == "Q4"   # low richness, low confidence
 
     def test_split_is_relative_not_absolute(self):
-        """Doubling every richness value must not change who is flagged — the
-        median split is a statement about this study area, not a fixed species
-        threshold. This is what lets the pipeline be pointed at another city."""
+        """Doubling every richness value must not change who is flagged
+        — the median split is relative to this study area, not a fixed
+        species threshold."""
         scores, richness = self._frame()
         base = classify_quadrants(scores.copy(), richness.copy())["quadrant"]
         doubled = richness.copy()
@@ -475,9 +384,6 @@ class TestQuadrants:
         assert (base.to_numpy() == after.to_numpy()).all()
 
 
-# =============================================================================
-# JACCARD (used throughout the analysis)
-# =============================================================================
 class TestJaccard:
 
     @staticmethod

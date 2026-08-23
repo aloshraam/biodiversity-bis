@@ -1,18 +1,5 @@
 <!DOCTYPE html>
-<!--
-  BioSignal — interactive map.
 
-  A single file with no build step, served directly by FastAPI. The React
-  version will replace this; the API contract stays identical, so nothing on
-  the backend needs to change when it does.
-
-  The central design decision here follows MacEachren et al. (2005): richness
-  and confidence are shown as SEPARATE toggleable layers rather than combined
-  into one bivariate colour scheme. The evidence in that literature is that
-  users read bivariate uncertainty encodings poorly. Letting someone switch
-  between "what the data says" and "how much to trust it" makes the comparison
-  explicit rather than asking them to decode it from a colour.
--->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -128,9 +115,8 @@ let geojson = null, layer = null, mode = "confidence";
 let filtered = false;
 let taxaData = { kingdoms: [], classes: [] };
 
-// Layers that describe whole-dataset sampling effort, not the current
-// taxonomic/temporal filter. See the DESIGN DECISION note in
-// backend/main.py's /api/hexagons docstring for why these don't change.
+// Layers that don't respond to the taxonomic/temporal filter (see
+// backend/main.py's /api/hexagons docstring).
 const WHOLE_DATASET_LAYERS = ["confidence", "quadrant", "artifacts"];
 
 const map = L.map("map").setView([53.35, -6.26], 12);
@@ -139,11 +125,8 @@ L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
   maxZoom: 19,
 }).addTo(map);
 
-// --- colour scales ---------------------------------------------------------
-// Confidence runs red (untrustworthy) to green (trustworthy). Richness uses a
-// single-hue blue ramp deliberately: it is a quantity, not a judgement, and
-// using red-green for both would imply low richness is a bad thing rather
-// than simply a smaller number.
+// Confidence: red (untrustworthy) to green (trustworthy). Richness uses a
+// single-hue blue ramp instead — it's a quantity, not a judgement.
 function confidenceColour(v) {
   if (v == null) return "#ccc";
   const stops = [
@@ -261,9 +244,7 @@ async function showDetail(h3) {
     ).join("")}</table>`;
 }
 
-// --- taxonomic/temporal filters ---------------------------------------------
-// Populates the dropdowns from what the database actually contains (see
-// GET /api/taxa) rather than a hardcoded species list that could drift.
+// Populates the dropdowns from GET /api/taxa rather than a hardcoded list.
 async function loadTaxa() {
   const r = await fetch(`${API}/api/taxa`);
   taxaData = await r.json();
@@ -299,8 +280,6 @@ function populateClassDropdown() {
   if (relevant.some(c => c.class === current)) cSel.value = current;
 }
 
-// A filter is active but only the richness layer reflects it — say so
-// explicitly whenever the user is looking at a layer that doesn't change.
 function updateFilterNotice() {
   const el = document.getElementById("filterNotice");
   if (filtered && WHOLE_DATASET_LAYERS.includes(mode)) {
@@ -314,10 +293,8 @@ function updateFilterNotice() {
   }
 }
 
-// Checked before every fetch, and on input so the user gets feedback as
-// soon as the range is invalid rather than after a request round-trip.
-// The API rejects an invalid range too (HTTP 400) — this is convenience,
-// not the enforcement point.
+// Checked on input (immediate feedback) and before every fetch. The API
+// rejects an invalid range too (HTTP 400) — this is convenience only.
 function yearRangeIsValid() {
   const fromEl = document.getElementById("yearFrom");
   const toEl = document.getElementById("yearTo");

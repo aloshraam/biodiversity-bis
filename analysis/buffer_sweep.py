@@ -1,26 +1,9 @@
 """
-buffer_sweep.py — choose the road-proximity buffer with evidence, not a guess.
+buffer_sweep.py — test the road-proximity buffer at several distances and
+report which one best discriminates between hexagons (widest spread,
+fewest cells pinned at the ceiling).
 
-WHY THIS EXISTS
----------------
-The road indicator was originally set to 50 metres, reasoning that this is
-roughly "close enough to have seen it from the path". Diagnostics showed that
-74% of hexagons then score exactly 1.000 — in a dense city almost every point
-is within 50m of something tagged as a highway, pavements included. An
-indicator where three-quarters of cases are identical cannot separate them.
-
-Rather than substituting another guess, this script computes the indicator at
-several buffer distances and reports how well each one discriminates. The
-chosen value is then defensible in a viva: it was selected because it spread
-the data, and here is the table showing that.
-
-The measure of "discriminates well" used here is the standard deviation of the
-ratio across hexagons, together with the proportion of cells stuck at the
-ceiling. A good indicator has a wide spread and few cells pinned at 1.0.
-
-RUN IT WITH:
-    python analysis/buffer_sweep.py
-
+Run with: python analysis/buffer_sweep.py
 Takes roughly a minute per buffer distance.
 """
 
@@ -37,7 +20,7 @@ BUFFERS = [5, 10, 15, 20, 30, 50]
 
 
 def ratio_at(engine, metres):
-    """Compute the road-proximity ratio for every hexagon at a given buffer."""
+    """Road-proximity ratio for every hexagon at a given buffer distance."""
     sql = text(f"""
         SELECT
             o.h3_index,
@@ -63,7 +46,6 @@ def main():
     engine = config.get_engine()
 
     print(f"Testing buffers: {BUFFERS} metres")
-    print("Each one re-queries every observation, so this takes a few minutes.\n")
 
     rows = []
     for m in BUFFERS:
@@ -92,7 +74,7 @@ def main():
 
     out = config.DATA_DIR / "buffer_sweep.csv"
     res.to_csv(out, index=False)
-    print(f"\nSaved to {out.name} — this table belongs in your appendix.")
+    print(f"\nSaved to {out.name}")
 
 
 if __name__ == "__main__":

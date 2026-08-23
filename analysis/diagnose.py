@@ -1,25 +1,11 @@
 """
-diagnose.py — investigate two suspicious properties of the current scores.
+diagnose.py — investigate two suspicious properties of the scores:
+median confidence sitting far below 0.5, and removing the observer
+indicator changing the flagged set by exactly nothing (Jaccard 1.000).
+Both point to min-max normalisation flattening a skewed indicator rather
+than the indicator being genuinely uninformative.
 
-This is not part of the pipeline. It is a one-off investigation script, run
-because the first full analysis produced two results that looked more like
-measurement problems than findings:
-
-  1. Median confidence came out at 0.092. Half the study area scoring below
-     0.09 out of 1 suggests the score is compressed against the floor rather
-     than spread across its range.
-
-  2. Removing the observer indicator changed the flagged set by exactly
-     nothing (Jaccard 1.000). An indicator that makes literally no difference
-     is more likely to have been flattened by the normalisation than to be
-     genuinely uninformative.
-
-Both questions matter for the dissertation, because "observer count doesn't
-help" and "my normalisation destroyed observer count" are different claims and
-only one of them is true.
-
-RUN IT WITH:
-    python analysis/diagnose.py
+Run with: python analysis/diagnose.py
 """
 
 import sys
@@ -44,21 +30,8 @@ def minmax(s):
 
 
 def rank_normalise(s):
-    """
-    Percentile rank instead of min-max.
-
-    Min-max asks "how far is this value between the smallest and largest?",
-    so a single extreme hexagon squashes everything else toward zero. Rank
-    normalisation asks "what fraction of hexagons does this one exceed?",
-    which spreads values evenly across 0-1 regardless of outliers.
-
-    The trade-off is honest and worth stating: ranks discard the magnitude of
-    differences. A cell with 800 observers and one with 90 become adjacent
-    ranks even though the gap is enormous. Which is preferable depends on
-    whether you think the confidence score should express "how much effort"
-    or "how much effort relative to everywhere else". For a comparative map,
-    the latter is arguably the right question.
-    """
+    """Percentile rank — spreads values evenly regardless of outliers,
+    at the cost of discarding magnitude."""
     return s.rank(pct=True)
 
 
@@ -66,24 +39,17 @@ def main():
     df = pd.read_csv(config.DATA_DIR / "hexagon_scores.csv")
     print(f"Loaded {len(df):,} hexagons")
 
-    # ------------------------------------------------------------------
     section("1. RAW INDICATOR DISTRIBUTIONS")
-    # ------------------------------------------------------------------
     raw_cols = ["observation_count", "species_count", "observer_count",
                 "month_count", "road_proximity_ratio", "rarefaction_slope"]
     raw_cols = [c for c in raw_cols if c in df.columns]
     print(df[raw_cols].describe(percentiles=[.25, .5, .75, .9, .99]).round(3).to_string())
 
-    print("\nSkew (0 = symmetric; above ~2 means a long tail dominates):")
+    print("\nSkew:")
     for c in raw_cols:
         print(f"  {c:<24}{df[c].skew():>8.2f}")
 
-    # ------------------------------------------------------------------
     section("2. IS MIN-MAX NORMALISATION COMPRESSING THE INDICATORS?")
-    # ------------------------------------------------------------------
-    print("If the median of a normalised indicator sits far below 0.5, most")
-    print("hexagons are crushed against the floor by a few extreme values.\n")
-
     print(f"{'indicator':<20}{'max raw':>10}{'median raw':>12}"
           f"{'median minmax':>15}{'median rank':>13}")
     print("-" * 70)
@@ -94,9 +60,7 @@ def main():
         print(f"{name:<20}{df[col].max():>10.0f}{df[col].median():>12.0f}"
               f"{mm.median():>15.3f}{rk.median():>13.3f}")
 
-    # ------------------------------------------------------------------
     section("3. WOULD RANK NORMALISATION CHANGE THE CONCLUSIONS?")
-    # ------------------------------------------------------------------
     alt = df.copy()
     alt["score_1_observers"] = rank_normalise(df["observer_count"])
     alt["score_2_temporal"] = rank_normalise(df["month_count"])
@@ -125,7 +89,6 @@ def main():
     print(f"Q2 under rank-based:   {len(b):,} hexagons")
     print(f"Jaccard between them:  {j:.3f}")
 
-    # re-run the ablation under rank normalisation
     print("\nAblation under rank normalisation:")
     cols = {"observers": "score_1_observers", "temporal": "score_2_temporal",
             "roads": "score_3_roads", "rarefaction": "score_4_rarefaction"}
@@ -138,9 +101,7 @@ def main():
         jj = len(base & s) / len(base | s) if (base | s) else 1.0
         print(f"  remove {drop:<14}Jaccard {jj:.3f}")
 
-    # ------------------------------------------------------------------
-    section("4. IS THE 50 METRE ROAD BUFFER TOO GENEROUS?")
-    # ------------------------------------------------------------------
+    section(f"4. IS THE {config.ROAD_BUFFER_METRES}M ROAD BUFFER TOO GENEROUS?")
     r = df["road_proximity_ratio"]
     print(f"Mean ratio:                    {r.mean():.3f}")
     print(f"Hexagons at exactly 1.000:     {(r >= 0.999).sum():,} "
@@ -148,16 +109,10 @@ def main():
     print(f"Hexagons above 0.95:           {(r > 0.95).sum():,} "
           f"({(r > 0.95).mean():.1%})")
     print(f"Standard deviation:            {r.std():.3f}")
-    print("\nAn indicator where most cells sit at the maximum cannot separate")
-    print("them. In a dense city almost everything is within 50m of something")
-    print("tagged as a highway — including every pavement. A tighter buffer")
-    print("would need testing to see whether discrimination improves.")
     print(f"\nCurrent setting: ROAD_BUFFER_METRES = {config.ROAD_BUFFER_METRES}")
     print("To test alternatives, change it in etl/config.py and re-run step 3.")
 
-    # ------------------------------------------------------------------
     section("5. HOW FAR DOES CONFIDENCE JUST TRACK RICHNESS?")
-    # ------------------------------------------------------------------
     from scipy.stats import spearmanr
     rho_all, _ = spearmanr(df["species_count"], df["confidence_score"])
     rho_obs, _ = spearmanr(df["observation_count"], df["confidence_score"])
@@ -165,12 +120,9 @@ def main():
     print(f"richness vs confidence:        rho = {rho_all:.3f}")
     print(f"record count vs confidence:    rho = {rho_obs:.3f}")
     print(f"richness vs record count:      rho = {rho_rich_obs:.3f}")
-    print("\nThe last figure explains why the record-count baseline flags so few")
-    print("cells. If richness and record count are nearly collinear, then almost")
-    print("no hexagon can have high richness AND low record count — so that")
-    print("baseline is structurally incapable of finding artifacts. That is a")
-    print("result in favour of the composite, not a bug, and it should be")
-    print("reported as such.")
+    print("\nIf richness and record count are nearly collinear, almost no")
+    print("hexagon can have high richness AND low record count, so the")
+    print("record-count baseline is structurally unable to find artifacts.")
 
 
 if __name__ == "__main__":

@@ -1,27 +1,20 @@
 """
 test_step1_load_gbif.py — automated tests for GBIF eventDate parsing.
 
-WHY THIS FILE EXISTS
---------------------
 parse_event_dates() replaced a single pd.to_datetime(errors="coerce") call
-that inferred one format from the first non-null value and silently coerced
-every other format to NaT — on this dataset that discarded 99% of rows
-(commit 9d78bad, "retention 0.1% -> 98.8%"). The tests below are the
-regression test for that bug: they prove the fix actually retains
-mixed-format input, and that the pre-fix logic genuinely would not have.
+that inferred one format from the first non-null value and silently
+coerced every other format to NaT, discarding 99% of rows on this
+dataset (commit 9d78bad). These tests are the regression test: they show
+the fix retains mixed-format input, and that the pre-fix logic wouldn't.
 
-While writing those tests, a second bug turned up in the same function. The
-docstring promised that "records with a year but no month are still
-rejected," but that was only true for the year/month-column fallback path.
-A bare year sitting directly in eventDate (e.g. "1998") — or left over after
-splitting a year-range interval like "1998/1999" — was accepted by
-pd.to_datetime(..., format="mixed", ...) itself, which fabricates a January
-1st that was never observed. 4,199 rows in the real dataset hit this (526
-bare years + 3,673 year-range intervals). parse_event_dates() now routes
-these through the same rebuild step as any other unresolved value, and
-reports them back to clean() as "too coarse" (year known, month not) rather
-than "no date at all" — two different data-quality signatures worth
-reporting separately in Appendix B.
+A second bug turned up while writing those tests: the docstring promised
+"records with a year but no month are rejected," but that was only true
+for the year/month-column fallback. A bare year directly in eventDate
+(or left over after splitting a year-range interval like "1998/1999")
+was accepted by pd.to_datetime(format="mixed") itself, fabricating a
+January 1st. 4,199 rows hit this in the real dataset. parse_event_dates()
+now routes these through the same rebuild step and reports them as "too
+coarse" (year known, month not) rather than "no date at all".
 
 RUN THEM WITH:
     pytest tests/test_step1_load_gbif.py -v
@@ -119,14 +112,11 @@ class TestYearMonthFallback:
 # BARE YEARS AND YEAR-RANGE INTERVALS
 # =============================================================================
 class TestBareYearHandling:
-    """
-    The bug this class guards against: pd.to_datetime(["1998"],
-    format="mixed") resolves to 1998-01-01 on its own, fabricating a month
-    that was never observed. That happens for a bare year written directly
-    ("1998") and for a year-range interval that collapses to one after the
-    "/" split ("1998/1999" -> "1998") — both must be routed through the
-    year/month rebuild and rejected unless a real month is available.
-    """
+    """pd.to_datetime(["1998"], format="mixed") resolves to 1998-01-01 on
+    its own, fabricating a month that was never observed — for a bare
+    year written directly, or one left over after splitting a year-range
+    interval ("1998/1999" -> "1998"). Both must route through the
+    year/month rebuild and get rejected unless a real month is available."""
 
     @pytest.mark.parametrize("event_date", ["1998", "1998/1999"])
     def test_without_month_is_rejected_as_too_coarse(self, event_date):
@@ -157,13 +147,9 @@ class TestBareYearHandling:
 # REGRESSION TEST — mixed formats must not collapse to the first format
 # =============================================================================
 class TestMixedFormatRegression:
-    """
-    The original bug: a single pd.to_datetime(errors="coerce") call infers
-    one format from the first non-null value and coerces every row that
-    doesn't match to NaT. Reproduce that pre-fix call directly and show it
-    fails on realistic mixed-format input, while the current function
-    succeeds on the same input.
-    """
+    """Reproduces the pre-fix pd.to_datetime(errors="coerce") call
+    directly and shows it fails on realistic mixed-format input, while
+    the current function succeeds on the same input."""
 
     @staticmethod
     def _pre_fix_retention(event_dates):

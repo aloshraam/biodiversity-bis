@@ -1,31 +1,18 @@
--- =============================================================================
--- Bias-Aware Urban Biodiversity Mapping — Database Schema (Week 1)
--- Target DB: PostgreSQL 16 + PostGIS 3.4
--- Study area: Dublin city centre, Ireland (~10 x 10 km bounding box)
--- All geometries use SRID 4326 (WGS84, lon/lat) for compatibility with GBIF & Leaflet.
--- =============================================================================
+-- BioSignal database schema.
+-- PostgreSQL 16 + PostGIS 3.4. SRID 4326 (WGS84) throughout.
+-- Study area: Dublin city centre, Ireland (~10 x 10 km bounding box).
 
--- -----------------------------------------------------------------------------
--- Extensions
--- -----------------------------------------------------------------------------
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;   -- fuzzy species name search
 
--- -----------------------------------------------------------------------------
--- Clean slate (idempotent — safe to re-run during development)
--- Drop order respects foreign key dependencies.
--- -----------------------------------------------------------------------------
+-- Idempotent: safe to re-run.
 DROP TABLE IF EXISTS observations CASCADE;
 DROP TABLE IF EXISTS grid_cells   CASCADE;
 DROP TABLE IF EXISTS habitats     CASCADE;
 DROP TABLE IF EXISTS species      CASCADE;
 
--- =============================================================================
--- 1. SPECIES — taxonomic reference table
--- =============================================================================
--- One row per unique species observed in the study area. Populated from the
--- distinct taxonKey values in the GBIF download during the Week 2 ETL.
--- =============================================================================
+
+-- SPECIES — one row per distinct taxon, from GBIF's speciesKey.
 CREATE TABLE species (
     id                  SERIAL       PRIMARY KEY,
     gbif_taxon_key      BIGINT       UNIQUE NOT NULL,
@@ -50,12 +37,7 @@ COMMENT ON COLUMN species.gbif_taxon_key   IS 'GBIF backbone taxonKey — stable
 COMMENT ON COLUMN species.taxon_order      IS 'Taxonomic order (column renamed because "order" is a reserved word).';
 
 
--- =============================================================================
--- 2. HABITATS — OSM features (roads, parks, water) for spatial bias analysis
--- =============================================================================
--- Used by the confidence score to compute road-proximity ratio (score_3).
--- Loaded in Week 3 from an Overpass API GeoJSON download for the same bbox.
--- =============================================================================
+-- HABITATS — OSM features (roads, parks, water) for the bias indicators.
 CREATE TABLE habitats (
     id                  BIGSERIAL                PRIMARY KEY,
     osm_id              BIGINT,
@@ -74,42 +56,32 @@ COMMENT ON TABLE  habitats              IS 'OpenStreetMap features used for spat
 COMMENT ON COLUMN habitats.feature_type IS 'Coarse category derived from OSM tags. Roads drive the road-proximity signal in score_3.';
 
 
--- =============================================================================
--- 3. GRID_CELLS — H3 hexagonal grid (resolution 9, ~350 m flat-to-flat)
--- =============================================================================
--- Populated in Week 2 by Python: for each observation compute its H3 index,
--- then write one row per distinct hex covering any observation in the bbox.
--- Confidence score columns are populated in Week 3.
--- =============================================================================
+-- GRID_CELLS — H3 hexagonal grid (resolution 9, ~350 m flat-to-flat).
+-- One row per hexagon that contains at least one observation.
 CREATE TABLE grid_cells (
     h3_index                TEXT                      PRIMARY KEY,
     resolution              SMALLINT                  NOT NULL DEFAULT 9,
     geom                    GEOMETRY(Polygon, 4326)   NOT NULL,
 
-    -- Aggregated observation metrics (Week 2)
     observation_count       INTEGER                   NOT NULL DEFAULT 0,
     species_count           INTEGER                   NOT NULL DEFAULT 0,
     unique_observer_count   INTEGER                   NOT NULL DEFAULT 0,
     first_observation_date  DATE,
     last_observation_date   DATE,
 
-    -- Raw confidence signals (Week 3)
     road_proximity_ratio    NUMERIC(6,4),    -- 0..1 : fraction of observations within the
                                               -- configured road buffer distance (see
                                               -- ROAD_BUFFER_METRES in etl/config.py)
     rarefaction_slope       NUMERIC(10,6),   -- slope of cumulative unique species over time
 
-    -- Normalised sub-scores 0..1 (Week 3)
     score_1_observers       NUMERIC(6,4),
     score_2_temporal        NUMERIC(6,4),
     score_3_roads           NUMERIC(6,4),
     score_4_rarefaction     NUMERIC(6,4),
 
-    -- Final combined confidence score 0..1 (Week 3)
-    confidence_score        NUMERIC(6,4),
+    confidence_score        NUMERIC(6,4),    -- 0.25*(s1+s2+s3+s4)
 
-    -- Adopted artifact flag (Week 4) — stratified-by-record-count rule, written
-    -- by analysis/step5_residual.py, not by step3. See that file for the method.
+    -- Adopted artifact flag, written by analysis/step5_residual.py (not step3).
     flagged_stratified      BOOLEAN                   DEFAULT FALSE,
 
     updated_at              TIMESTAMPTZ               NOT NULL DEFAULT NOW(),
@@ -127,19 +99,14 @@ COMMENT ON COLUMN grid_cells.h3_index        IS 'Uber H3 cell ID (15-char hex st
 COMMENT ON COLUMN grid_cells.confidence_score IS 'Final per-cell sampling confidence score = 0.25*(s1+s2+s3+s4).';
 
 
--- =============================================================================
--- 4. OBSERVATIONS — GBIF occurrence records (the atomic fact table)
--- =============================================================================
--- One row per GBIF occurrence. Loaded in Week 2 from the Dublin GBIF download.
--- h3_index is assigned at load time and links each point to a grid cell.
--- =============================================================================
+-- OBSERVATIONS — one row per GBIF occurrence.
 CREATE TABLE observations (
     id                    BIGSERIAL                PRIMARY KEY,
     gbif_occurrence_id    BIGINT                   UNIQUE NOT NULL,
     species_id            INTEGER                  NOT NULL REFERENCES species(id) ON DELETE CASCADE,
     h3_index              TEXT                     REFERENCES grid_cells(h3_index) ON DELETE SET NULL,
 
-    observer_id           TEXT,             -- GBIF "recordedBy" — treated as opaque identifier
+    observer_id           TEXT,             -- GBIF "recordedBy" — opaque identifier
     observed_at           TIMESTAMP,
     observed_on           DATE GENERATED ALWAYS AS (observed_at::date) STORED,
 
@@ -162,10 +129,7 @@ COMMENT ON COLUMN observations.h3_index         IS 'H3 resolution-9 cell contain
 COMMENT ON COLUMN observations.observer_id      IS 'Opaque observer identifier from GBIF recordedBy. Used to count unique observers per cell.';
 
 
--- =============================================================================
--- Week-1 smoke test — confirms PostGIS is installed and the schema is valid.
--- You should see one row with postgis_version() and 4 table names.
--- =============================================================================
+-- Smoke test: confirms PostGIS is installed and the schema is valid.
 DO $$
 BEGIN
     RAISE NOTICE 'PostGIS version: %', PostGIS_Version();

@@ -1,17 +1,10 @@
 """
 step3_indicators.py — compute the four indicators and the confidence score.
 
-This is the heart of the project. Everything before this was plumbing;
-everything after it is analysis and presentation.
+For every hexagon: compute four raw indicators, normalise each to 0-1,
+combine into one Sampling Confidence Score, and classify into Q1-Q4.
 
-WHAT THIS SCRIPT DOES
----------------------
-For every hexagon it computes four numbers, normalises each to a 0-1 scale,
-combines them into one Sampling Confidence Score, and classifies each hexagon
-into one of four quadrants.
-
-RUN IT WITH:
-    python etl/step3_indicators.py
+Run with: python etl/step3_indicators.py
 """
 
 import numpy as np
@@ -21,50 +14,25 @@ from sqlalchemy import text
 import config
 
 
-# =============================================================================
-# NORMALISATION
-# =============================================================================
 def normalise(series, method=None):
     """
     Rescale a set of numbers onto 0-1 so the indicators can be combined.
 
-    Why normalise at all? The four indicators are in completely different
-    units: a count of people, a count of months, a proportion and a curve
-    gradient. Adding them raw would be meaningless — observer counts in the
-    hundreds would swamp a proportion between 0 and 1.
-
-    Two methods, selected by config.NORMALISATION:
-
-    "minmax": (value - min) / (max - min). Intuitive, preserves the relative
-        size of differences, and highly sensitive to outliers. On this dataset
-        it failed badly. Observer count has a median of 5 and a maximum of
-        1,983; dividing by that maximum put the median cell at 0.003, so the
-        indicator contributed essentially nothing to the composite.
-
-    "rank": percentile rank. Each hexagon is scored by the fraction of other
-        hexagons it exceeds, so the values spread evenly across 0-1 no matter
-        how extreme the tail is. The cost is that magnitude is discarded —
-        800 observers and 90 observers become adjacent ranks.
-
-    Which is correct is a judgement, not a fact, and it belongs in the
-    dissertation rather than in a footnote. The argument for ranks here is
-    that the score is a comparative claim about a city, not an absolute
-    measure of effort.
+    "minmax": (value - min) / (max - min). Sensitive to outliers — on this
+        dataset observer_count (median 5, max 1983) collapses to ~0.003 at
+        the median, making the indicator effectively inert.
+    "rank": percentile rank. Spreads evenly regardless of outliers, at the
+        cost of discarding magnitude (800 vs 90 observers become adjacent
+        ranks). Default via config.NORMALISATION.
     """
     method = method or config.NORMALISATION
 
     if series.isna().all():
         return pd.Series(0.5, index=series.index)
 
-    # The constant-input guard sits BEFORE the branch, not inside the min-max
-    # arm, so that both methods agree. If every populated hexagon holds the
-    # same raw value the indicator cannot discriminate between them, and 0.5
-    # (neutral) is the honest output. Percentile rank would otherwise return
-    # the tie-averaged rank — 0.667 for three identical cells, 1.0 for a
-    # single cell — an arbitrary constant that differs from the min-max answer
-    # and would make the two methods incomparable in the sensitivity analysis.
-    # No indicator is constant in the Dublin dataset, so this changes none of
-    # the reported results; it removes a latent inconsistency.
+    # Guard sits before the branch so both methods agree when every
+    # populated hexagon holds the same value: 0.5 (neutral), not the
+    # tie-averaged rank a plain .rank(pct=True) would otherwise return.
     lo, hi = series.min(), series.max()
     if pd.isna(lo) or hi == lo:
         return pd.Series(0.5, index=series.index)
@@ -75,25 +43,14 @@ def normalise(series, method=None):
     return (series - lo) / (hi - lo)
 
 
-# =============================================================================
-# INDICATOR 3 — ROAD PROXIMITY
-# =============================================================================
 def compute_road_proximity(engine):
     """
-    For each hexagon, what fraction of its observations sit within
-    config.ROAD_BUFFER_METRES of a road?
+    Fraction of each hexagon's observations within config.ROAD_BUFFER_METRES
+    of a road. Uses ::geography casting so the distance is true metres
+    rather than raw degrees (which vary with latitude).
 
-    The heavy lifting is done by PostGIS. ST_DWithin asks "are these two
-    geometries within X of each other" and uses the spatial index to avoid
-    comparing every point against every road.
-
-    One subtlety: our coordinates are in degrees (SRID 4326), and a degree is
-    not a fixed number of metres. ST_DWithin with `geography` casting handles
-    this correctly by computing true distances on the globe. Using raw degrees
-    would make the buffer wrong, and wrong in a way that varies with latitude.
-
-    A high ratio means observers stayed on the paths, which counts against
-    confidence — so this indicator gets inverted later.
+    High ratio = observers stayed on paths = lower confidence, so this
+    gets inverted later.
     """
     print("Computing road proximity (this is the slow one) ...")
 
@@ -126,35 +83,19 @@ def compute_road_proximity(engine):
     return df[["h3_index", "road_proximity_ratio"]]
 
 
-# =============================================================================
-# INDICATOR 4 — RAREFACTION SLOPE
-# =============================================================================
 def rarefaction_slope(species_sequence, tail_fraction=0.25):
     """
-    Measure whether new species were still turning up when recording stopped.
-
-    Walk through a hexagon's observations in date order, keeping a running
-    count of how many distinct species have been seen. Early on the count
-    climbs steeply — nearly everything is new. If sampling is thorough, the
-    curve eventually flattens because you keep re-seeing the same species.
-
-    We measure the gradient over the final quarter of the curve:
+    Gradient of the cumulative-species curve over its final quarter:
 
         slope = (species at end - species at 75% point) / (observations in that stretch)
 
-    A slope near 0 means the curve has flattened: sampling looks saturated,
-    and the species count is probably close to the truth. A slope near 1 means
-    almost every new observation is still finding something new: there is
-    plenty more out there that nobody has recorded.
-
-    High slope therefore means LOW confidence, so this is inverted later.
+    Near 0 = curve flattened, sampling looks saturated. Near 1 = still
+    finding new species when recording stopped. High slope = low
+    confidence, inverted later.
     """
     n = len(species_sequence)
     if n < 5:
-        # Too few records to say anything. Return the worst case: we treat an
-        # unmeasurable curve as maximally unsaturated, because a hexagon with
-        # three records genuinely is under-sampled.
-        return 1.0
+        return 1.0   # too few records to measure; treat as unsaturated
 
     seen = set()
     cumulative = []
@@ -162,10 +103,9 @@ def rarefaction_slope(species_sequence, tail_fraction=0.25):
         seen.add(sp)
         cumulative.append(len(seen))
 
-    # `cut` is the 1-based position where the tail begins, so cumulative[cut-1]
-    # is the species count at that point. The tail then spans (n - cut) further
-    # observations. Using (n - cut + 1) here would count one observation too
-    # many and make a fully unsaturated curve score 0.91 instead of 1.0.
+    # cut is the 1-based start of the tail; (n - cut) observations follow
+    # it. Using (n - cut + 1) here double-counts one observation and made
+    # a fully unsaturated curve score 0.91 instead of 1.0.
     cut = max(1, int(n * (1 - tail_fraction)))
     delta_species = cumulative[-1] - cumulative[cut - 1]
     delta_obs = n - cut
@@ -175,7 +115,7 @@ def rarefaction_slope(species_sequence, tail_fraction=0.25):
 
 
 def compute_rarefaction(engine):
-    """Build a rarefaction curve for every hexagon and take its terminal slope."""
+    """Rarefaction curve and terminal slope for every hexagon."""
     print("Computing rarefaction slopes ...")
 
     sql = text("""
@@ -198,23 +138,8 @@ def compute_rarefaction(engine):
     return slopes
 
 
-# =============================================================================
-# INDICATORS 1 AND 2 — OBSERVERS AND TEMPORAL SPREAD
-# =============================================================================
 def compute_effort(engine):
-    """
-    Count distinct observers and distinct months per hexagon.
-
-    Observer breadth: fifty different people looking is better evidence than
-    one person looking fifty times, because each person brings different
-    interests, expertise and routes.
-
-    Temporal spread: counted in distinct year-months rather than raw date
-    range. A hexagon visited in January 2020 and January 2024 has a four-year
-    range but only one month of seasonal coverage, and would miss everything
-    that only appears in summer. Counting distinct months captures what we
-    actually care about.
-    """
+    """Distinct observers and distinct year-months per hexagon."""
     print("Computing observer and temporal indicators ...")
     sql = text("""
         SELECT
@@ -231,9 +156,6 @@ def compute_effort(engine):
     return df
 
 
-# =============================================================================
-# COMBINE
-# =============================================================================
 def build_scores(engine, weights=None):
     """Join the four indicators, normalise, and produce the composite score."""
     weights = weights or config.DEFAULT_WEIGHTS
@@ -248,15 +170,13 @@ def build_scores(engine, weights=None):
     df["road_proximity_ratio"] = df["road_proximity_ratio"].fillna(0.0)
     df["rarefaction_slope"] = df["rarefaction_slope"].fillna(1.0)
 
-    # --- normalise each indicator onto 0-1 ------------------------------
     df["score_1_observers"] = normalise(df["observer_count"])
     df["score_2_temporal"] = normalise(df["month_count"])
 
-    # These two are inverted: the raw quantity rises as reliability falls.
+    # Inverted: raw quantity rises as reliability falls.
     df["score_3_roads"] = 1.0 - df["road_proximity_ratio"]
     df["score_4_rarefaction"] = 1.0 - df["rarefaction_slope"]
 
-    # --- the composite ---------------------------------------------------
     df["confidence_score"] = (
         weights["observers"]   * df["score_1_observers"]
         + weights["temporal"]  * df["score_2_temporal"]
@@ -269,16 +189,9 @@ def build_scores(engine, weights=None):
 
 def classify_quadrants(df, richness):
     """
-    Sort every hexagon into Q1-Q4 by comparing it against the study-area medians.
-
-    Why the median rather than a fixed cut-off? Because "high richness" only
-    means anything relative to the area you're looking at. Twenty species is
-    remarkable for a city car park and unremarkable for a nature reserve. The
-    median splits each measure at its own midpoint, which keeps the
-    classification meaningful when the pipeline is pointed at a different city.
-
-    Q2 is the finding: high apparent richness, low confidence. Those are the
-    hotspots your project exists to flag.
+    Sort hexagons into Q1-Q4 against the study-area medians (a fixed
+    cutoff wouldn't be comparable across cities). Q2 — high richness, low
+    confidence — is the finding this project is looking for.
     """
     df = df.merge(richness, on="h3_index", how="left")
 
@@ -350,7 +263,6 @@ def main():
     df = classify_quadrants(df, richness)
     write_back(engine, df)
 
-    # Keep a copy for the analysis step and for your appendices.
     out = config.DATA_DIR / "hexagon_scores.csv"
     df.to_csv(out, index=False)
     print(f"\nResults also saved to {out.name}")

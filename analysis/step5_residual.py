@@ -1,32 +1,14 @@
 """
 step5_residual.py — flag artifacts on residuals rather than on raw confidence.
 
-THE PROBLEM THIS SOLVES
------------------------
-The first version flagged a hexagon as a likely artifact (Q2) if its species
-richness was above the study-area median and its confidence was below it.
-Analysis showed confidence and richness correlate at rho = 0.818, because two
-of the four indicators rise with record count and record count largely
-determines richness. So the rule was partly re-selecting on richness itself.
+The median-split rule (richness above median, confidence below) partly
+re-selects on richness itself, since confidence and richness correlate at
+rho = 0.818 (two of the four indicators rise with record count, and
+record count largely determines richness). This flags cells whose
+confidence is below what their sampling volume would predict instead —
+unreliable for their size, not just unreliable in absolute terms.
 
-That correlation is not in itself a fault. Well-sampled places genuinely do
-have more species, more observers and more months. The claim the project makes
-is not that confidence is independent of richness, but that some cells break
-the pattern — and those are the interesting ones.
-
-The fix is to make that claim directly. Instead of asking "is this cell's
-confidence below average?", ask "is this cell's confidence below what its
-sampling volume would predict?". Fit confidence against log record count, take
-the residual, and flag the cells sitting furthest below the fitted line. Those
-are cells that are unreliable *for their size*, which is the statement the
-dissertation actually wants to make.
-
-This is a standard move — flagging on residuals rather than on levels — and it
-removes the shared sampling-effort component explicitly rather than hoping it
-does not matter.
-
-RUN IT WITH:
-    python analysis/step5_residual.py
+Run with: python analysis/step5_residual.py
 """
 
 import sys
@@ -52,26 +34,9 @@ def jaccard(a, b):
     return 1.0 if not a and not b else len(a & b) / len(a | b)
 
 
-# =============================================================================
-# MERGED RECORDING-BREADTH INDICATOR
-# =============================================================================
 def add_recording_breadth(df):
-    """
-    Combine observer count and temporal spread into one indicator.
-
-    These two correlate at rho = 0.906 — places visited by many people are
-    almost always places visited across many months. Treating them as separate
-    inputs and weighting each at 0.25 gives that single shared signal half the
-    composite, which is not a decision anyone made deliberately.
-
-    Averaging the two normalised values leaves three genuinely distinct
-    indicators: recording breadth, spatial dispersion, and discovery
-    saturation. That is a more honest description of what is being measured.
-
-    The alternative — dropping one outright — discards information. Averaging
-    keeps whatever independent signal each carries while halving the weight of
-    what they share.
-    """
+    """Average observer count and temporal spread (rho = 0.906, near-redundant)
+    into one indicator, leaving three genuinely distinct signals."""
     df = df.copy()
     df["score_breadth"] = df[["score_1_observers", "score_2_temporal"]].mean(axis=1)
     return df
@@ -87,46 +52,22 @@ def three_indicator_score(df, weights=(1/3, 1/3, 1/3)):
     ).clip(0, 1)
 
 
-# =============================================================================
-# RESIDUAL FLAGGING
-# =============================================================================
 def stratified_flags(df, score_col="confidence_score", n_bins=10, percentile=20):
     """
-    Flag cells that are unreliable *compared with cells of similar size*.
+    Flag cells unreliable compared with cells of similar size: bin by
+    record count, and within each bin flag cells with above-median
+    richness and confidence in the bottom `percentile`%.
 
-    WHY THIS REPLACED THE LINEAR-FIT VERSION
-    ----------------------------------------
-    The first attempt fitted a straight line, confidence ~ log(records), and
-    flagged the largest negative residuals. On this data it produced a
-    predicted confidence of 1.060 for the best-sampled hexagon in Dublin —
-    24,774 observations from 382 observers across 312 months. Confidence is
-    bounded at 1.0, so a linear fit necessarily overshoots at the top of the
-    range, and the cells with the most sampling effort were being flagged as
-    unreliable precisely because they were exceptionally well sampled.
-
-    Fitting an unbounded straight line to a bounded outcome causes this. Rather
-    than patching it by clipping predictions, this version avoids extrapolation
-    altogether.
-
-    The method: sort hexagons by record count, divide them into equal-sized
-    bins, and within each bin flag the lowest-confidence cells. A hexagon is
-    flagged if it is poorly sampled relative to others of comparable size.
-
-    This is non-parametric, so it cannot predict an impossible value; it makes
-    no assumption that the relationship is linear, or even monotonic; and it
-    states the claim the dissertation actually wants to make — "this cell is
-    less reliable than others with a similar volume of records" — rather than
-    approximating it.
-
-    The cost is a coarser comparison: within a bin, all cells are treated as
-    comparable even though record counts still vary. More bins sharpens the
-    comparison but leaves fewer cells in each to compare against.
+    Replaces an earlier linear-fit version (confidence ~ log(records))
+    which, being an unbounded line fit to a 0-1 outcome, predicted
+    confidence above 1.0 for the best-sampled hexagon and flagged
+    heavily-sampled cells as unreliable purely for being large. This
+    version makes no linearity assumption and can't extrapolate past 1.0.
     """
     df = df.copy()
 
-    # qcut splits into bins holding roughly equal numbers of hexagons, rather
-    # than equal-width ranges. Record counts span 1 to 24,774 and are heavily
-    # skewed, so equal-width bins would put almost everything in the first one.
+    # qcut gives equal-sized bins rather than equal-width ones — record
+    # counts span 1 to 24,774 and are heavily skewed.
     df["size_bin"] = pd.qcut(
         df["observation_count"].rank(method="first"),
         q=n_bins, labels=False,
@@ -144,15 +85,12 @@ def stratified_flags(df, score_col="confidence_score", n_bins=10, percentile=20)
         m = df["size_bin"] == b
         sub = df.loc[m]
 
-        # Both thresholds are computed inside the bin, so "rich" and
-        # "unreliable" both mean "relative to cells of comparable size".
         rich_cut = sub["species_count"].median()
         conf_cut = np.percentile(sub[score_col], percentile)
 
-        # Strict > on richness, so a cell must genuinely exceed its peers
-        # rather than merely tie with them. Ties matter here: in the smallest
-        # bins hundreds of cells hold a single observation and share identical
-        # scores, and using >= would sweep all of them in at once.
+        # Strict > on richness: in the smallest bins hundreds of cells
+        # share a single observation and an identical score, and >=
+        # would sweep all of them in at once.
         flag = m & (df["species_count"] > rich_cut) & (df[score_col] <= conf_cut)
         df.loc[flag, "flagged_stratified"] = True
 
@@ -162,29 +100,14 @@ def stratified_flags(df, score_col="confidence_score", n_bins=10, percentile=20)
 
     n = df["flagged_stratified"].sum()
     print(f"\n  total flagged: {n:,} hexagons ({n / len(df):.1%} of the study area)")
-    print("\n  A flagged cell reports more species than its similarly-sized")
-    print("  neighbours while resting on weaker sampling than they do. That is")
-    print("  the definition of an apparent hotspot the dissertation argues for.")
     return df
 
 
 def residual_flags(df, score_col="confidence_score", percentile=10):
     """
-    Flag cells whose confidence falls furthest below what their record count
-    predicts.
-
-    Steps:
-      1. Take log of record count. Log because record counts span 1 to 24,774
-         and are heavily skewed; on a raw scale a handful of huge cells would
-         dominate the fit entirely.
-      2. Fit a straight line: confidence ~ log(record count).
-      3. Residual = actual confidence minus predicted confidence.
-      4. Flag the most negative residuals — cells doing worse than their
-         sampling volume says they should.
-
-    Choosing the bottom 10% is a threshold, and thresholds should be stated
-    rather than hidden. It is set to produce a flagged set of comparable size
-    to the median-split rule so the two can be compared fairly.
+    Fit confidence ~ log(record count), flag the most negative residuals.
+    Bottom 10% chosen to give a flagged set comparable in size to the
+    median-split rule.
     """
     df = df.copy()
     x = np.log1p(df["observation_count"])
@@ -215,14 +138,9 @@ def median_flags(df, score_col="confidence_score"):
 
 def write_back(engine, df):
     """
-    Save the adopted flagging rule into grid_cells, following the same
-    staging-table pattern step3_indicators.write_back() uses.
-
-    The column is added here with IF NOT EXISTS rather than only in
-    database/init.sql, because init.sql only runs against a fresh database.
-    An existing database — like the one this project has been running
-    against — never re-executes it, so without this the column would never
-    appear outside a full rebuild.
+    Save flagged_stratified into grid_cells, same staging-table pattern as
+    step3_indicators.write_back(). Adds the column with IF NOT EXISTS since
+    an existing database never re-runs init.sql.
     """
     print("\nWriting flagged_stratified to the database ...")
     with engine.begin() as conn:
@@ -252,14 +170,10 @@ def main():
     df = pd.read_csv(path)
     print(f"Loaded {len(df):,} hexagons")
 
-    # ------------------------------------------------------------------
     section("1. MERGING THE TWO REDUNDANT INDICATORS")
-    # ------------------------------------------------------------------
     from scipy.stats import spearmanr
     rho, _ = spearmanr(df["score_1_observers"], df["score_2_temporal"])
-    print(f"observers vs temporal: rho = {rho:.3f}")
-    print("These are close enough to one measurement that giving each a")
-    print("quarter of the composite hands their shared signal half the weight.\n")
+    print(f"observers vs temporal: rho = {rho:.3f}\n")
 
     df = add_recording_breadth(df)
     df["confidence_3ind"] = three_indicator_score(df)
@@ -270,28 +184,18 @@ def main():
     print(f"richness vs confidence, three indicators: rho = {rho_new:.3f}")
     print(f"change: {rho_new - rho_old:+.3f}")
 
-    # ------------------------------------------------------------------
     section("2. HOW MUCH OF CONFIDENCE IS JUST SAMPLING VOLUME?")
-    # ------------------------------------------------------------------
     df = residual_flags(df, "confidence_3ind")
 
     over = (df["predicted_confidence"] > 1.0).sum()
     if over:
         print(f"\n  WARNING: the linear fit predicts confidence above 1.0 for "
-              f"{over:,} hexagons.")
-        print("  Confidence is bounded at 1.0, so a straight line necessarily")
-        print("  overshoots at the top of the range. Those cells get large")
-        print("  negative residuals purely because they are heavily sampled.")
-        print("  The stratified method below avoids this.")
+              f"{over:,} hexagons. The stratified method below avoids this.")
 
-    # ------------------------------------------------------------------
     section("3. STRATIFIED FLAGGING (used in preference to residuals)")
-    # ------------------------------------------------------------------
     df = stratified_flags(df, "confidence_3ind")
 
-    # ------------------------------------------------------------------
     section("4. COMPARING THE THREE RULES")
-    # ------------------------------------------------------------------
     med_set = median_flags(df, "confidence_3ind")
     res_set = set(df.loc[df["flagged_residual"], "h3_index"])
     str_set = set(df.loc[df["flagged_stratified"], "h3_index"])
@@ -302,10 +206,7 @@ def main():
     print(f"Jaccard, median vs stratified:   {jaccard(med_set, str_set):.3f}")
     print(f"Jaccard, residual vs stratified: {jaccard(res_set, str_set):.3f}")
 
-    print("\nDoes each rule secretly select on richness or on size?")
-    print("A rule free of that bias shows flagged and unflagged medians close "
-          "together.\n")
-    print(f"{'rule':<16}{'richness flagged':>18}{'unflagged':>12}"
+    print(f"\n{'rule':<16}{'richness flagged':>18}{'unflagged':>12}"
           f"{'records flagged':>18}{'unflagged':>12}")
     print("-" * 76)
     for label, col in [("median-split", "flag_median"),
@@ -317,9 +218,7 @@ def main():
               f"{f_['observation_count'].median():>18.0f}"
               f"{u_['observation_count'].median():>12.0f}")
 
-    # ------------------------------------------------------------------
     section("5. WHAT DO THE STRATIFIED-FLAGGED CELLS LOOK LIKE?")
-    # ------------------------------------------------------------------
     cols = ["h3_index", "observation_count", "species_count", "observer_count",
             "month_count", "road_proximity_ratio", "rarefaction_slope",
             "confidence_3ind"]
@@ -331,12 +230,6 @@ def main():
     print("\nLowest-confidence flagged cells:\n")
     print(flagged.nsmallest(8, "confidence_3ind")[cols].round(3).to_string(index=False))
 
-    print("\nThese are your worked examples. Look for the pattern: high record")
-    print("counts produced by very few observers, concentrated on roads, with a")
-    print("rarefaction slope near 1.0 meaning new species were still appearing")
-    print("when recording stopped.")
-
-    # ------------------------------------------------------------------
     write_back(engine, df)
 
     out = config.DATA_DIR / "hexagon_scores_v2.csv"

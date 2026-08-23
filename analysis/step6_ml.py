@@ -1,31 +1,16 @@
 """
 step6_ml.py — machine learning component.
 
-AVOIDING THE OBVIOUS MISTAKE
-----------------------------
-The tempting thing to do is train a model to predict the confidence score from
-the four indicators. Do not. The score is *defined* as a weighted sum of those
-indicators, so a model would reach near-perfect accuracy by learning
-arithmetic you already specified. It would look impressive and mean nothing.
+Not predicting confidence_score from the four indicators — it's defined
+as a weighted sum of them, so that would just be learning arithmetic.
+Two non-circular tasks instead:
 
-This script does two things that are not circular.
+  Model 1 (supervised): predict artifact-flag membership from features the
+      score never saw (record count, road density, distance from centre).
+  Model 2 (unsupervised): cluster hexagons on sampling characteristics with
+      no artifact labels at all, to see if distinct profiles emerge.
 
-  MODEL 1 — Supervised.
-      Predict whether a hexagon is flagged as an artifact, using only features
-      the score never saw: record count, road density in the cell, area of the
-      cell covered by roads, and how far it is from the city centre. The
-      question being answered is "what does an artifact cell look like from the
-      outside?", and the feature importances are a genuine finding that can be
-      set against the ablation results.
-
-  MODEL 2 — Unsupervised.
-      Cluster hexagons on their sampling characteristics without telling the
-      algorithm anything about artifacts. If distinct sampling profiles emerge
-      on their own, that supports the premise that recording behaviour comes in
-      recognisable types rather than varying smoothly.
-
-RUN IT WITH:
-    python analysis/step6_ml.py
+Run with: python analysis/step6_ml.py
 """
 
 import sys
@@ -45,26 +30,17 @@ def section(title):
     print("=" * 70)
 
 
-# =============================================================================
-# INDEPENDENT FEATURES
-# =============================================================================
 def build_features(engine, df):
     """
-    Assemble predictors that the confidence score did not use.
+    Predictors the confidence score didn't use — using one would make any
+    test of the score circular.
 
-    This separation is the whole point. If a feature went into the score, it
-    cannot be used to test the score without circularity.
-
-    road_length_m   total length of road inside the hexagon. Related to the
-                    road-proximity indicator but not the same: proximity asks
-                    where the observations are, this asks what the terrain is
-                    like regardless of where anyone stood.
-    road_count      number of distinct road segments intersecting the cell.
-    dist_centre_km  distance from Dublin city centre, a proxy for how urban
-                    the surroundings are.
-    obs_count       raw record count. Deliberately included, because if it
-                    dominates the model that tells you the flag is largely a
-                    function of sampling volume — worth knowing either way.
+    road_length_m   total road length inside the hexagon (terrain, not
+                    where observations actually landed)
+    road_count      number of road segments intersecting the cell
+    dist_centre_km  distance from Dublin city centre
+    obs_count       raw record count, included deliberately as a check on
+                    whether the flag mostly tracks sampling volume
     """
     print("Building independent features from PostGIS ...")
 
@@ -92,8 +68,7 @@ def build_features(engine, df):
     feat = df.merge(roads, on="h3_index", how="left") \
              .merge(centroids, on="h3_index", how="left")
 
-    # Distance from Dublin city centre (College Green, roughly).
-    centre_lat, centre_lon = 53.3446, -6.2601
+    centre_lat, centre_lon = 53.3446, -6.2601   # roughly College Green
     feat["dist_centre_km"] = np.sqrt(
         ((feat["lat"] - centre_lat) * 111.0) ** 2
         + ((feat["lon"] - centre_lon) * 111.0 * np.cos(np.radians(centre_lat))) ** 2
@@ -105,21 +80,13 @@ def build_features(engine, df):
     return feat
 
 
-# =============================================================================
-# MODEL 1 — SUPERVISED
-# =============================================================================
 def supervised(feat, label_col):
     """
-    Random Forest predicting artifact membership from independent features.
-
-    Reported with cross-validation rather than a single train/test split,
-    because a single split on 2,357 rows is noisy enough that the number would
-    not be trustworthy.
-
-    Interpreting the accuracy needs care. The classes are imbalanced — roughly
-    one cell in ten is flagged — so a model that predicted "not an artifact"
-    every time would already score about 90%. Balanced accuracy is reported
-    alongside, which corrects for that and is the number to quote.
+    Random Forest predicting artifact membership from independent features,
+    cross-validated (a single split on 2,350 rows would be too noisy).
+    Balanced accuracy is reported alongside plain accuracy since the
+    classes are imbalanced (~1 in 10 flagged, so "always predict no" scores
+    ~90% on plain accuracy alone).
     """
     from sklearn.ensemble import RandomForestClassifier
     from sklearn.model_selection import cross_val_score, StratifiedKFold
@@ -137,7 +104,7 @@ def supervised(feat, label_col):
     model = RandomForestClassifier(
         n_estimators=300,
         min_samples_leaf=3,
-        class_weight="balanced",   # counteract the imbalance
+        class_weight="balanced",
         random_state=42,
         n_jobs=-1,
     )
@@ -151,12 +118,6 @@ def supervised(feat, label_col):
     print(f"Balanced accuracy (5-fold): {bal.mean():.3f} +/- {bal.std():.3f}")
     print(f"Baseline (always predict majority): {max(y.mean(), 1 - y.mean()):.3f}")
 
-    if bal.mean() < 0.60:
-        print("\n  Balanced accuracy near 0.5 means these external features")
-        print("  barely predict artifact status. That is a real result: it")
-        print("  would say artifacts are not simply a function of how urban")
-        print("  or road-dense a place is.")
-
     model.fit(X, y)
     imp = (pd.DataFrame({"feature": features,
                          "importance": model.feature_importances_})
@@ -166,19 +127,9 @@ def supervised(feat, label_col):
     return imp
 
 
-# =============================================================================
-# MODEL 2 — UNSUPERVISED
-# =============================================================================
 def unsupervised(feat, k_range=range(2, 7)):
-    """
-    Cluster hexagons on sampling characteristics, with no labels at all.
-
-    k is chosen by silhouette score, which measures how well separated the
-    clusters are: roughly, above 0.5 is strong structure, 0.25 to 0.5 is
-    moderate, below 0.25 means the data does not really form clusters. A weak
-    score is worth reporting honestly — it would mean sampling behaviour varies
-    continuously rather than falling into types.
-    """
+    """Cluster hexagons on sampling characteristics with no labels. k chosen
+    by silhouette score (>0.5 strong, 0.25-0.5 moderate, <0.25 weak)."""
     from sklearn.cluster import KMeans
     from sklearn.preprocessing import StandardScaler
     from sklearn.metrics import silhouette_score
@@ -217,11 +168,6 @@ def unsupervised(feat, k_range=range(2, 7)):
         road_ratio=("road_proximity_ratio", "median"),
     ).round(2)
     print(profile.to_string())
-
-    print("\nDescribe each cluster in words for the dissertation — for example")
-    print("'many observers, spread across months, low road confinement' is a")
-    print("well-explored area, whereas 'high record count, one observer, all")
-    print("road-adjacent' is the signature of a single intensive walk.")
     return feat
 
 

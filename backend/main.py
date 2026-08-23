@@ -1,26 +1,15 @@
 """
 main.py — the BioSignal REST API.
 
-WHAT THIS IS
-------------
-A thin read-only layer over the PostGIS database. It turns hexagon rows into
-GeoJSON that a map can draw, and nothing more. All the science happened in the
-ETL and analysis steps; this exists so the results can be looked at.
+A thin read-only layer over PostGIS: turns hexagon rows into GeoJSON for
+the map. Read-only and one-directional (API depends on the pipeline, not
+the other way round) so the map can never change a score.
 
-WHY IT IS SEPARATE FROM THE PIPELINE
-------------------------------------
-Two reasons worth stating in Chapter 3. The API depends on the database, but
-the pipeline does not depend on the API — dependencies point one way only, so
-you can run the analysis with the web layer switched off entirely, and you can
-swap the frontend without touching the scoring code. Second, the API is
-read-only: nothing here can modify a score. That means the map cannot silently
-change your results, which matters when the results are the dissertation.
-
-RUN IT WITH:
+Run with:
     uvicorn backend.main:app --reload --port 8000
 
 Then open http://localhost:8000 for the map, or
-http://localhost:8000/docs for the automatically generated API documentation.
+http://localhost:8000/docs for the API documentation.
 """
 
 import sys
@@ -45,10 +34,8 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# The React frontend will run on a different port during development, so the
-# browser treats it as a different origin and blocks requests by default.
-# In production the frontend is served from this same app and none of this
-# applies, but permitting it here avoids a confusing wall during development.
+# Allows a frontend running on a different port (e.g. during development)
+# to call this API; harmless once frontend and API are served together.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -60,9 +47,6 @@ engine = config.get_engine()
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 
 
-# =============================================================================
-# HEALTH AND SUMMARY
-# =============================================================================
 @app.get("/api/health", tags=["meta"])
 def health():
     """Confirm the API is up and can reach the database."""
@@ -76,13 +60,8 @@ def health():
 
 @app.get("/api/summary", tags=["meta"])
 def summary():
-    """
-    Study-area totals and the quadrant breakdown.
-
-    The quadrant split is computed here rather than read from a stored column
-    so that it always reflects the current contents of the table. A cached
-    figure that silently disagreed with the map would be worse than useless.
-    """
+    """Study-area totals and the quadrant breakdown, computed live so it
+    can't drift out of sync with the map."""
     with engine.begin() as conn:
         row = conn.execute(text("""
             SELECT
@@ -126,15 +105,10 @@ def summary():
 
 @app.get("/api/taxa", tags=["meta"])
 def taxa():
-    """
-    Distinct kingdoms and classes present in the data, each with a record
-    count, so the frontend can populate its filter dropdowns from what the
-    database actually contains rather than a hardcoded list that could drift
-    out of sync with it.
-
-    Classes are returned alongside their kingdom so the frontend can narrow
-    the class dropdown to whichever kingdom is selected.
-    """
+    """Distinct kingdoms and classes present in the data, with record
+    counts, so the frontend can populate its filter dropdowns from what's
+    actually there. Classes carry their kingdom so the class dropdown can
+    be narrowed to the selected one."""
     with engine.begin() as conn:
         kingdoms = conn.execute(text("""
             SELECT s.kingdom, COUNT(*) AS records
@@ -160,9 +134,6 @@ def taxa():
     }
 
 
-# =============================================================================
-# THE MAP LAYER
-# =============================================================================
 @app.get("/api/hexagons", tags=["map"])
 def hexagons(
     min_observations: int = Query(1, ge=0,
@@ -185,27 +156,19 @@ def hexagons(
     """
     Hexagons as GeoJSON, ready for a map to draw.
 
-    ST_AsGeoJSON does the geometry conversion inside the database. Fetching
-    raw geometry and converting it in Python would move considerably more data
-    across the connection for no benefit.
+    Coordinates are rounded to five decimal places (~1m) — the hexagons
+    are ~350m across flat-to-flat, so more precision only inflates the
+    payload.
 
-    Coordinates are rounded to five decimal places — roughly a metre. The
-    hexagons are ~350m across (flat-to-flat), so further precision would only inflate the
-    payload; on 2,350 cells this roughly halves the response size.
-
-    DESIGN DECISION — kingdom, taxon_class, year_from and year_to filter the
-    RICHNESS layer only. When any is supplied, species_count is recomputed
-    live from observations actually matching the filter (a genuine richness
-    count for that subset). confidence_score, quadrant and flagged_stratified
-    are NOT recomputed — they describe how much sampling effort stands behind
-    a cell, and that does not change because the caller is looking at a
-    subset of taxa or years. The response's "filtered" field tells the
-    caller whether species_count reflects a filter or the whole dataset; the
-    frontend uses it to warn when a filter is active but the visible layer
-    doesn't respond to it.
-
-    When no filter is supplied, this reads straight from the precomputed
-    grid_cells columns — the same fast path this endpoint always used.
+    DESIGN DECISION — kingdom, taxon_class, year_from and year_to filter
+    the RICHNESS layer only. species_count is recomputed live from
+    observations matching the filter when any of these are set;
+    confidence_score, quadrant and flagged_stratified are never
+    recomputed, since they describe sampling effort, not which taxa are
+    being looked at. The "filtered" field on the response tells the
+    caller whether species_count reflects a filter or the whole dataset.
+    With no filter, this reads straight from the precomputed grid_cells
+    columns, same as before filtering existed.
     """
     if year_from is not None and year_to is not None and year_from > year_to:
         raise HTTPException(400,
@@ -249,8 +212,8 @@ def hexagons(
             obs_clauses.append("o.observed_on <= :year_to_date")
             params["year_to_date"] = date(year_to, 12, 31)
 
-        # Date-range comparisons rather than EXTRACT(YEAR FROM ...) so this
-        # can use idx_obs_observed_on instead of scanning every row.
+        # Date-range comparisons (not EXTRACT(YEAR FROM ...)) so this can
+        # use idx_obs_observed_on instead of scanning every row.
         richness_cte = f""",
         filtered_richness AS (
             SELECT o.h3_index, COUNT(DISTINCT o.species_id) AS species_count
@@ -312,19 +275,11 @@ def hexagons(
     return {"type": "FeatureCollection", "features": features, "filtered": filtered}
 
 
-# =============================================================================
-# PER-CELL DETAIL
-# =============================================================================
 @app.get("/api/hexagon/{h3_index}", tags=["map"])
 def hexagon_detail(h3_index: str, top_species: int = Query(15, ge=1, le=100)):
-    """
-    Everything known about one hexagon, including its commonest species.
-
-    This is what fills the panel when a user clicks a cell. Species are fetched
-    only on demand rather than bundled into the map layer — including them for
-    all 2,357 cells would make the map response enormous when a user will
-    realistically inspect a handful.
-    """
+    """Everything known about one hexagon, including its commonest
+    species. Species are fetched on demand rather than bundled into the
+    map layer, which would bloat the response for cells nobody clicks."""
     with engine.begin() as conn:
         cell = conn.execute(text("""
             SELECT * FROM grid_cells WHERE h3_index = :h
@@ -360,9 +315,6 @@ def hexagon_detail(h3_index: str, top_species: int = Query(15, ge=1, le=100)):
     }
 
 
-# =============================================================================
-# FRONTEND
-# =============================================================================
 @app.get("/", include_in_schema=False)
 def index():
     """Serve the map."""
